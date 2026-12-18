@@ -5936,6 +5936,14 @@
           "record_id": {
             "type": "string"
           },
+          "rerank_rank": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "scope_specificity": {
             "maximum": 9223372036854775807,
             "minimum": -9223372036854775808,
@@ -8964,6 +8972,9 @@
             "type": "string"
           },
           "state": {
+            "type": "string"
+          },
+          "warning": {
             "type": "string"
           }
         },
@@ -57010,6 +57021,7 @@
     "STALE_WORKER",
     "STORE_ERROR",
     "STORE_UNREACHABLE",
+    "TIMEOUT",
     "TURN_ALREADY_BOUND",
     "UNDO_CONFLICT",
     "UNSUPPORTED_CONTROL",

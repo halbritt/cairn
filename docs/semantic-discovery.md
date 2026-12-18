@@ -236,6 +236,9 @@ but invalid score set is rejected in full and recorded as `invalid_result`, also
 with labelled lexical fallback. Empty eligible optional sets need no model and
 record `not_needed`. Successful semantic discovery records `ready`. No partial
 model ordering is used after a failed validation.
+With an [embedding server you run](persistent-semantic-retrieval.md#use-your-own-embedding-server),
+`discovery.warning` also says in one sentence which fallback was used, for
+example an older index, the built-in index or an unreranked order.
 
 With the request-scoring backend, unfiltered index requests (including semantic
 discovery) use `cairn.semantic/8`, requests with kind filters use

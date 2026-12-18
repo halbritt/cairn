@@ -245,3 +245,78 @@ the original intent and exact seal. Changed sources, dense output or
 availability can still return `STALE_PACKAGE`; use a new request ID for current
 results. Unknown ranking versions refuse replay, and older readers cannot
 replay `cairn.semantic/19` receipts.
+
+## Use your own embedding server
+
+`cairn embeddings use` makes search by meaning use an embedding server you
+already run (an OpenAI-compatible `/v1/embeddings`) and, if you want, rerankers
+(`/v1/rerank`). The built-in Rust worker stays available as a fallback, and an
+installation without this setting works as before.
+
+```sh
+cairn migrate
+cairn embeddings use http://127.0.0.1:8080/v1/embeddings --rerank http://127.0.0.1:8081/v1/rerank
+cairn embeddings status
+cairn embeddings off
+```
+
+`use` checks each server with made-up text and then saves the choice in
+`embeddings.json` (owner-only) in Cairn's data directory. If `cairn-api.service`
+is running, `use` restarts it, unless you give `--no-restart`. If a check fails,
+nothing is changed. A server on this machine needs no permission flag. `--mine`
+says the other machine is yours, so every question and note can go to it.
+`--allow-private` lets questions and notes go to a server that is not yours. It
+applies only to that exact URL and the address it resolves to now. Cairn refuses
+any other server before it sends anything. `--model` and `--rerank-model` set
+the model names to send.
+
+The API builds one index generation for each combination of model and text
+preparation (question form, document form and passage size). Vectors of any
+width are kept. Indexing runs in the background and the API checks the model
+regularly. If the server's model or the text preparation changes, a new
+generation builds by itself. If the model changed under the same name and width,
+work written after the last good check is discarded. While a generation builds,
+search uses the newest ready generation of the same model and question form. If
+there is none, search uses the built-in index (when one is configured) and then
+keywords. The API keeps the current generation and the newest other ready one.
+So `off` followed by `use` with the same server again does not need a full
+rebuild. Only notes written or changed in the meantime are indexed. Every
+deletion or exclusion removes a note's vectors from every generation in the
+same transaction, also while the setting is off. Search reads only current,
+eligible sources. Qwen3-Embedding models use their retrieval instruction and
+1,600-byte passages with a 1,200-byte stride. Other models use 480 and 360
+bytes. To override, set `query_template`, `document_template`, `window_bytes`
+and `stride_bytes` in the file. A change starts a new generation.
+
+Each fallback gives one short warning in three places. The first is
+`discovery.warning` in the search result, which hook recall also carries next to
+`state` and `coverage`. The second is `cairn embeddings status`. The third is
+the API log, once for each change of state. Fallbacks include a server that
+cannot be reached, is slow or fails, a changed model, an index that is still
+building, and an address that is no longer allowed. The warning is not part of
+the sealed receipt and does not count against a context budget.
+
+Search keeps its two-second limit. Reranking is off unless you give `--rerank`.
+It orders the first `--rerank-results` notes of the merged order (2 to 100,
+default 20). It sends each note's first 300 bytes and its stored passage nearest
+the question in one request. This is the document that retrieval evaluation
+scored as "head+best". A note that is not indexed yet sends its first passage,
+with no embedding call. You can repeat `--rerank` for servers that run the same
+model. A search uses the one with the fewest of the API's requests in flight,
+so scores from two servers never mix in one ranking. If that server fails, the
+search tries the next one. Each reranker has its own state in `status`. The time
+limit counts from the start of the search, including time spent waiting for a
+reranker. If no reranker answers in time, the search keeps its original order
+and gives a warning. The receipt seals the rerank identity and each note's rank,
+so replay reproduces the order without calling the reranker.
+
+Migration 118 adds tables, functions and triggers only. It does not rewrite or
+scan existing tables. Until it commits, it holds SHARE ROW EXCLUSIVE locks on
+`memory_record`, `record_version`, `record_relation`, `record_applicability`,
+`documentarian_support` and `agent_team_campaign`. These locks block writers
+but not readers, usually for less than a second. It waits at most five seconds
+for running writers. If the wait is longer, it fails with `TIMEOUT`, changes
+nothing, and you can run it again later. As after any migration, an older
+binary refuses the newer schema (`SCHEMA_MISMATCH`). To go back to an older
+binary, restore a backup taken before the migration. To stop using the server,
+`cairn embeddings off` is enough.
