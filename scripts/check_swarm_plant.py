@@ -1566,18 +1566,49 @@ def inspect_line(seed, context, url):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         print("Line 390×844 working task bottom", round(work.bounding_box()["y"] + work.bounding_box()["height"]), flush=True)
         inspect_line_context(seed, page, url)
-        # Only this synthetic member goes offline. The fold remains inspectable during a store outage.
-        member = seed.sql("""SELECT id FROM fixture_station WHERE campaigns ? 'search-rework'
-            AND state='working' ORDER BY key LIMIT 1""")
+        # Only this synthetic member goes offline, with nothing open. The fold
+        # remains inspectable during a store outage.
+        member = seed.sql("""SELECT f.id FROM fixture_station f JOIN cairn.agent_session s ON s.agent_id=f.id
+            WHERE f.campaigns ? 'search-rework' AND NOT s.stopped AND NOT EXISTS (SELECT 1 FROM cairn.agent_delivery d
+            WHERE d.consumer='agent/'||f.id AND d.state IN ('pending','leased'))
+            AND NOT EXISTS (SELECT 1 FROM cairn.agent_wait w JOIN cairn.agent_delivery d ON d.event_id=w.dependency_event_uuid
+            WHERE d.consumer='agent/'||f.id AND w.state='waiting') ORDER BY f.key LIMIT 1""")
         seed.sql(f"UPDATE cairn.agent_session SET stopped=true WHERE agent_id='{member}'")
         fold = page.locator("#line-offline")
         fold.locator("summary:text-is('+1 offline')").click()
-        assert "worker · last seen" in fold.inner_text() and fold.locator("a[href^='/agent/agent-']").count() == 1
+        assert " · last seen" in fold.inner_text() and fold.locator("a[href^='/agent/agent-']").count() == 1
+        # CAIRN-893: a stopped member with a pending delivery stays outside
+        # the fold with its open item and no action; the fold stays open.
+        busy = seed.sql(f"""SELECT f.id FROM fixture_station f JOIN cairn.agent_session s ON s.agent_id=f.id
+            WHERE f.campaigns ? 'search-rework' AND NOT s.stopped AND f.id<>'{member}' AND NOT EXISTS (SELECT 1 FROM cairn.agent_delivery d
+            WHERE d.consumer='agent/'||f.id AND d.state IN ('pending','leased'))
+            AND NOT EXISTS (SELECT 1 FROM cairn.agent_wait w JOIN cairn.agent_delivery d ON d.event_id=w.dependency_event_uuid
+            WHERE d.consumer='agent/'||f.id AND w.state='waiting') ORDER BY f.key LIMIT 1""")
+        busy_label = seed.sql(f"SELECT 'agent-'||ordinal FROM cairn.agent_session WHERE agent_id='{busy}'")
+        queued = seed_request_to(seed, member, busy, "A fixture request to a member about to stop")
+        seed.sql(f"UPDATE cairn.agent_session SET stopped=true WHERE agent_id='{busy}'")
+        kept = page.locator("#line-offline-open > li").filter(has=page.locator(f'a[href="/agent/{busy_label}"]'))
+        kept.wait_for(timeout=20000)
+        text = kept.inner_text()
+        assert "offline" in text and "queued · oldest" in text and "Actions not available: the agent is offline." in text, text
+        assert kept.locator("button, form, input, textarea, select").count() == 0
+        assert busy_label not in fold.locator("ul").inner_text()
+        assert fold.evaluate("e => e.open") and fold.locator("summary").inner_text() == "+1 offline"
+        for width in (390, 1280):
+            page.set_viewport_size({"width": width, "height": 844})
+            assert kept.is_visible() and page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.screenshot(path=str(seed.directory / f"line-offline-open-{width}.png"))
+        # The fold stays as the owner left it through updates of the page.
+        fold.locator("summary").click()
+        seed.sql(f"UPDATE cairn.agent_delivery SET state='handled',completed_at=now() WHERE delivery_id='{queued}'")
+        page.locator("#line-offline summary:text-is('+2 offline')").wait_for(timeout=20000)
+        assert not fold.evaluate("e => e.open") and page.locator("#line-offline-open").is_hidden()
+        fold.locator("summary").click()
         (seed.directory / "mode").write_text("store")
         page.locator("#fresh:text-matches('Not live')").wait_for()
         assert "last seen" in fold.inner_text()
         (seed.directory / "mode").write_text("")
-        seed.sql(f"UPDATE cairn.agent_session SET stopped=false WHERE agent_id='{member}'")
+        seed.sql(f"UPDATE cairn.agent_session SET stopped=false WHERE agent_id IN ('{member}','{busy}')")
         page.locator("html[data-store-ready=true]").wait_for()
         # Put twelve unaffiliated sessions in one disposable project.
         seed.sql("""UPDATE cairn.agent_session SET metadata=jsonb_set(metadata,'{project}','"line-layout"')

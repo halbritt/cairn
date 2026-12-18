@@ -93,6 +93,12 @@ type lineOffline struct {
 	Label string     `json:"label"`
 	Role  string     `json:"role"`
 	Seen  *time.Time `json:"seen,omitempty"`
+	// Open items keep an offline member outside the fold (CAIRN-893): its
+	// holds, its pending queue and the members that wait on it.
+	Held     int        `json:"held,omitempty"`
+	Queue    int        `json:"queue,omitempty"`
+	Oldest   *time.Time `json:"oldest,omitempty"`
+	WaitedBy []string   `json:"waited_by,omitempty"`
 }
 type lineContext struct {
 	Used *int `json:"used,omitempty"`
@@ -413,6 +419,24 @@ func (s *swarmServer) projectLine(l *plantLine, v plantObservation, f core.LineF
 			row := lineOffline{Label: m.Label, Role: role}
 			if m.LastSeen.Unix() > 0 {
 				row.Seen = &m.LastSeen
+			}
+			for _, h := range f.Holds {
+				if h.Owner == m.Principal {
+					row.Held++
+				}
+			}
+			q := v.facts.Queues[m.Principal]
+			if m.Principal == f.DispatchHolder {
+				q = f.DispatchQueue
+			}
+			if row.Queue = q.Count; q.Count > 0 {
+				oldest := q.Oldest
+				row.Oldest = &oldest
+			}
+			for _, w := range f.Waits {
+				if w.Recipient == m.Principal && w.Owner != m.Principal && !slices.Contains(row.WaitedBy, label(w.Owner)) {
+					row.WaitedBy = append(row.WaitedBy, label(w.Owner))
+				}
 			}
 			out.Offline = append(out.Offline, row)
 			continue

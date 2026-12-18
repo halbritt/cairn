@@ -445,12 +445,48 @@ function renderFactoryLine(line, { el, node, set, age, actions }) {
     item(list, identity, task, flow, room);
   }
   if (!agents.length) item(list, "No agent online");
+  // CAIRN-893: an offline member with something open (a hold, a pending
+  // queue or a wait on it) stays outside the fold. The fold keeps its own
+  // element, so it stays as the owner left it while the page updates.
+  const hasWork = (a) => a.held || a.queue || a.waited_by?.length;
+  const openOffline = offline.filter(hasWork),
+    folded = offline.filter((a) => !hasWork(a));
+  const openList = replace("line-offline-open");
+  openList.hidden = !openOffline.length;
+  for (const a of openOffline) {
+    const li = item(
+      openList,
+      node("span", "line-state", "offline"),
+      " ",
+      link("/agent/" + a.label, a.label),
+      " · " +
+        a.role +
+        " · " +
+        (a.seen ? "last seen " + date(a.seen) : "last seen unknown"),
+    );
+    const work = node("div", "line-flow");
+    if (a.held)
+      work.append(
+        node("div", null, "Holds " + a.held + (a.held === 1 ? " delivery" : " deliveries")),
+      );
+    if (a.queue) {
+      const p = node("div", null, a.queue + " queued · oldest ");
+      p.append(since(a.oldest));
+      work.append(p);
+    }
+    if (a.waited_by?.length)
+      work.append(
+        node("div", null, a.waited_by.join(", ") + (a.waited_by.length === 1 ? " waits" : " wait") + " on it"),
+      );
+    work.append(node("small", null, "Actions not available: the agent is offline."));
+    li.append(work);
+  }
   const off = el("line-offline");
-  off.hidden = !offline.length;
-  set(off.querySelector("summary"), "+" + offline.length + " offline");
+  off.hidden = !folded.length;
+  set(off.querySelector("summary"), "+" + folded.length + " offline");
   const offList = off.querySelector("ul");
   offList.replaceChildren();
-  for (const a of offline)
+  for (const a of folded)
     item(
       offList,
       a.label +
