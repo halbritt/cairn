@@ -428,14 +428,14 @@ func TestPluginAgyFreshActivationChecksPreInvocation(t *testing.T) {
 }
 
 func TestPluginHermesSwitchIgnoresBytecodeAndRestoresSkillLink(t *testing.T) {
-	for _, feature := range []string{"bytecode", "skill symlink"} {
+	for _, feature := range []string{"bytecode", "skill symlink", "recreated skill symlink"} {
 		t.Run(feature, func(t *testing.T) {
 			f := newAdapterFixture(t, installation.HarnessHermes, false)
 			installAdapterLegacy(t, f, false)
 			legacyDir := filepath.Join(f.Opts.Home, "plugins", "cairn-controls")
 			cache := filepath.Join(legacyDir, "__pycache__", "__init__.cpython-313.pyc")
 			link := filepath.Join(f.Opts.Home, "skills", "cairn-coordinator")
-			if feature == "skill symlink" {
+			if feature != "bytecode" {
 				put(t, filepath.Join(f.Opts.Home, "external-skill", "SKILL.md"), "untouched\n")
 				if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
 					t.Fatal(err)
@@ -457,6 +457,24 @@ func TestPluginHermesSwitchIgnoresBytecodeAndRestoresSkillLink(t *testing.T) {
 				put(t, cache, "new generated cache")
 			} else if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("old skill link still published: %v", err)
+			}
+			if feature == "recreated skill symlink" {
+				// Another tool publishes the skill link again after the switch.
+				if err := os.Symlink("../other-skill", link); err != nil {
+					t.Fatal(err)
+				}
+				_, err := f.Svc.Undo(t.Context(), f.Opts.Target)
+				if err == nil || !strings.HasPrefix(err.Error(), link+": a new link was created here") ||
+					!strings.Contains(err.Error(), "move the new link away") || !strings.Contains(err.Error(), "run undo again") ||
+					!strings.Contains(err.Error(), "moved the original aside to "+f.Opts.Home+"/.cairn-undo-") {
+					t.Fatalf("undo did not name the recreated link and the remedy: %v", err)
+				}
+				if target, err := os.Readlink(link); err != nil || target != "../other-skill" {
+					t.Fatalf("refused undo changed the new link: %q %v", target, err)
+				}
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err := f.Svc.Undo(t.Context(), f.Opts.Target); err != nil {
 				t.Fatal(err)

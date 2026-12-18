@@ -85,7 +85,7 @@ func (p legacyPath) move(t Target, id string, forward, apply bool) error {
 		return nil
 	}
 	if err != nil || hash != p.SHA256 || !errors.Is(otherErr, os.ErrNotExist) {
-		return fmt.Errorf("%s: cannot move the saved Cairn path because a path was edited or recreated", p.Path)
+		return p.moveConflict(saved, forward, err == nil && hash == p.SHA256, otherErr)
 	}
 	if !apply {
 		return nil
@@ -104,6 +104,27 @@ func (p legacyPath) move(t Target, id string, forward, apply bool) error {
 		return fmt.Errorf("%s: %w", p.Path, err)
 	}
 	return errors.Join(statefile.SyncDir(filepath.Dir(from)), statefile.SyncDir(filepath.Dir(to)))
+}
+
+// moveConflict names the paths involved and what the owner can do. intact
+// reports whether the source of the move still holds the recorded bytes, and
+// destination is the error from reading where the move would go.
+func (p legacyPath) moveConflict(saved string, forward, intact bool, destination error) error {
+	kind := "path"
+	if p.Link {
+		kind = "link"
+	}
+	if forward {
+		return fmt.Errorf("%s: cannot move the Cairn %s aside to %s because one of them was edited or recreated; restore %s as it was when install ran and remove %s, then run the command again", p.Path, kind, saved, p.Path, saved)
+	}
+	if !intact {
+		return fmt.Errorf("%s: cannot restore the Cairn %s because the copy saved at %s is missing or was edited; put the original back at %s, then run undo again", p.Path, kind, saved, saved)
+	}
+	if destination == nil {
+		// Another tool, or the owner, published a new path where the old one was.
+		return fmt.Errorf("%s: a new %s was created here after Cairn moved the original aside to %s; move the new %s away (or delete it if you do not need it), then run undo again to restore the original", p.Path, kind, saved, kind)
+	}
+	return fmt.Errorf("%s: cannot check the path before restoring the Cairn %s saved at %s: %w", p.Path, kind, saved, destination)
 }
 
 func (p legacyPath) restored(t Target, id string) bool {
