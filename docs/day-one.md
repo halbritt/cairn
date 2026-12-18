@@ -22,11 +22,11 @@ An empty search is fine. If the tools are missing or the API is unavailable,
 you actually made and may share with the connected model. Use this fictional
 example only in a practice collection.
 
-> Save a shareable decision in Cairn for Orchard. Export timestamps use UTC
+> Save a decision in Cairn for Orchard. Export timestamps use UTC
 > so people in different time zones can compare rows. Give me the record ID
 > and version.
 
-A shareable note can reach hosted clients. Keep secrets and private material
+Hosted clients can retrieve the note. Keep secrets and private material
 out of it. Open a **new conversation** connected to the same collection.
 Leave the answer out of your question.
 

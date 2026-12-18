@@ -187,8 +187,10 @@ func TestOrdinaryIDFSearchAndFrozenReplay(t *testing.T) {
 	}
 	d.Sensitivity = "local"
 	d.Body = "provenance"
-	if _, err = s.Create(ctx, CreateRequest{uuid.NewString(), d}); err != nil {
+	if localRec, err := s.Create(ctx, CreateRequest{uuid.NewString(), d}); err != nil {
 		t.Fatal(err)
+	} else {
+		markLocal(t, s, localRec.RecordID)
 	}
 	d.Sensitivity = "shareable"
 	d.Scope.TaskID = "other"

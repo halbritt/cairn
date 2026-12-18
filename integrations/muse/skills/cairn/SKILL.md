@@ -43,9 +43,9 @@ saved topics.
 - Search for an existing note first; pull it before correcting. Update matching
   guidance rather than making contradictory copies; skip identical content.
 - Create with `cairn_remember`: fresh UUID `request_id`, `body`, fitting `kind`
-  (decision, preference, lesson, procedure, ...), `shareable: true` and default
-  `repository` scope for shared guidance. `shareable: false` marks explicitly
-  local-only notes, which hosted searches will not see.
+  (decision, preference, lesson, procedure, ...) and default `repository`
+  scope for shared guidance. Hosted clients can retrieve eligible notes.
+  Keep private material out of Cairn.
 - Correct with `cairn_edit`: `record_id`, current `expected_version`, fresh UUID
   `request_id`, and `body`, `append` or `replace`. Read the whole note before
   replacing its body. Preserve unrelated text and name superseded guidance.
@@ -69,7 +69,7 @@ Read matches with the returned `pull_command` values. For a chosen note on stdin
 ```sh
 cairn_request=$(uuidgen)
 cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" remember \
-  --repo "$CAIRN_REPO" --request-id "$cairn_request" --shareable --stdin
+  --repo "$CAIRN_REPO" --request-id "$cairn_request" --stdin
 ```
 
 If both interfaces fail, report the connection failure; do not claim a save.

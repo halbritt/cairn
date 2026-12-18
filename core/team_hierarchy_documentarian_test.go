@@ -41,9 +41,15 @@ func TestTeamDocumentarianBindingLifecycle(t *testing.T) {
 	}
 	_, err = enroll(rv, second.Inbox, 0)
 	requireCode(t, err, "VERSION_CONFLICT")
+	// The legacy local flag no longer changes the campaign (CAIRN-1152), so a
+	// hosted editor keeps its binding.
 	setLocal := SetTeamCampaignRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "docs", Sensitivity: "local"}
-	_, err = f.operator().SetTeamCampaign(ctx, setLocal, Destination{Name: "local", AllowLocal: true})
-	requireCode(t, err, "DESTINATION_PROHIBITED")
+	if c, err := f.operator().SetTeamCampaign(ctx, setLocal, Destination{Name: "local", AllowLocal: true}); err != nil || c.Sensitivity != "shareable" {
+		t.Fatalf("legacy local flag on a campaign with a hosted editor: %+v %v", c, err)
+	}
+	if kept := binding(); !kept.Active || kept.Holder != first.Inbox || kept.Revision != b.Revision {
+		t.Fatalf("legacy local flag changed the editor binding: %+v", kept)
+	}
 
 	personal, pid := f.publish("request", first.Inbox)
 	question, qid := f.publish("request", b.RoleAddress)
@@ -226,10 +232,12 @@ func TestTeamDocumentarianLifecycleHints(t *testing.T) {
 	if _, err := op.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "docs", Member: localEditor.Inbox, Role: "documentarian", ExpectedBindingRevision: 1}, local); err != nil {
 		t.Fatal(err)
 	}
+	// The legacy local flag leaves the campaign shareable (CAIRN-1152): the
+	// hosted root keeps its hint.
 	if _, err := op.SetTeamCampaign(ctx, SetTeamCampaignRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "docs", Sensitivity: "local"}, local); err != nil {
 		t.Fatal(err)
 	}
-	check(root, f.dest, "", false)
+	check(root, f.dest, "docs", false)
 	check(localEditor, local, "docs", true)
 	renewed := f.register(nativeAgent{Binding: "private", Dest: &local})
 	if renewed.DocumentarianCampaign != "docs" || renewed.DocumentarianEditor {

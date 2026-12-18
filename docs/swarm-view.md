@@ -630,9 +630,9 @@ If the record changed since the list loaded, choose **Refresh** and open the
 new version. On a phone, use **Back to list** to return to your place.
 
 This read-only view shows current records in the server's collection.
-It excludes withdrawn notes, agent messages and delivery results. Only
-a signed-in loopback session can see local-only records. The tailnet and
-public addresses show shareable records only. Swarm checks the full text
+It excludes withdrawn notes, agent messages and delivery results. Notes once
+marked local can appear on any authorized view after migration 120.
+Swarm checks the full text
 for sensitive content before showing a preview or counting a match.
 Search terms travel in the API request URL, so keep them out of proxy logs.
 Browsing does not change memory or determine which notes apply to an agent's

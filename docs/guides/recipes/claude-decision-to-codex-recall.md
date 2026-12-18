@@ -1,6 +1,6 @@
 # Recipe: Claude Code decision to fresh Codex recall
 
-Save a shareable decision in Claude Code and retrieve its exact `record_id`,
+Save a decision in Claude Code and retrieve its exact `record_id`,
 `version`, and full body in a fresh Codex session, including recovery from a
 wrong-collection failure.
 
@@ -15,8 +15,8 @@ wrong-collection failure.
 | Actor | Duties | Grants and boundaries |
 | --- | --- | --- |
 | User | Start the disposable store and API, carry paths across clean shells, launch isolated fresh sessions, check IDs/versions, and run cleanup. | Owns `$CAIRN_HOME` and isolated practice configs. Never mixes practice tokens with operational stores or live `$HOME/.claude` / `$HOME/.codex`. |
-| Claude Code (writer) | Verify connection (`cairn_client_info`) and save one unpredictable shareable Orchard decision via `cairn_remember`. | Uses an ordinary `hosted` profile created for `$COLLECTION` (without `--campaign-launcher`), and `cairn mcp` with `--tool-profile compact/2` (10 ordinary memory tools; no `--messaging` or `--documentarian`). |
-| Codex (fresh reader) | Start with no prior thread history or answer files, search (`cairn_search`), and pull the whole note (`cairn_pull`). | Same `hosted` collection access (`$COLLECTION`). Cannot read `shareable: false` notes or records in other collections. |
+| Claude Code (writer) | Verify connection (`cairn_client_info`) and save one unpredictable Orchard decision via `cairn_remember`. | Uses an ordinary `hosted` profile created for `$COLLECTION` (without `--campaign-launcher`), and `cairn mcp` with `--tool-profile compact/2` (10 ordinary memory tools; no `--messaging` or `--documentarian`). |
+| Codex (fresh reader) | Start with no prior thread history or answer files, search (`cairn_search`), and pull the whole note (`cairn_pull`). | Same `hosted` collection access (`$COLLECTION`). Cannot read records outside its authorized collection. |
 | Cairn (`serve`, `mcp`, PostgreSQL) | Enforce profile collection/destination access, persist immutable versions, issue bounded receipts, and check idempotency. | Never starts client sessions, never copies notes across collections, and never certifies claim truth. |
 
 ## 1. Manual practice setup
@@ -133,7 +133,7 @@ first 160 bytes ensures the search preview alone cannot reveal it without
 `cairn_pull`):
 
 > Call `cairn_client_info` and confirm `api.state` is `available`. Confirm only
-> the 10 ordinary memory tools are present. Then save a shareable `decision`
+> the 10 ordinary memory tools are present. Then save a `decision`
 > note in Cairn: "Orchard practice batch export policy for downstream table
 > reconciliations across multi-region CSV pipelines: always normalize source
 > timestamps before row comparisons, use UTC (RFC 3339 `Z`), delimit fields
@@ -144,8 +144,7 @@ first 160 bytes ensures the search preview alone cannot reveal it without
 
 - `cairn_client_info` reports `"api": {"state": "available", ...}`.
 - `cairn_remember` returns `record_id`, `version: 1`, and `request_id` (keep
-  all three plus `nonce` out of band in Terminal 2; `scope` and `sensitivity`
-  are verified on readback).
+  all three plus `nonce` out of band in Terminal 2). Verify scope on readback.
 - If `cairn_remember` drops before you read its reply, retry with the **exact
   same `request_id` UUID and identical arguments** to recover the existing
   `record_id` and `version`; changing `body` or flags under that UUID refuses
@@ -286,14 +285,14 @@ Ask Codex:
 - `cairn_search` returns a preview in `index` with `pull_arguments`
   (`request_id`, `receipt_id`, `handle`).
 - `cairn_pull` returns `selection.record` with the exact `record_id`,
-  `version: 1`, `scope.repo: "practice:orchard"`, `sensitivity: "shareable"`,
+  `version: 1`, `scope.repo: "practice:orchard"`,
   and full `body` matching the withheld `nonce`, delimiter `|`, and prefix
   `orchard_v4_<NONCE>`.
 
 ## 5. Reproducible swaps
 
 - **Codex writes, fresh Claude Code recalls:** Save a second withheld decision
-  in the isolated Codex session (`cairn_remember` with `shareable: true`), then
+  in the isolated Codex session (`cairn_remember`), then
   in Terminal 2 launch a fresh Claude Code session with a distinct `--run` label:
 
   ```sh
@@ -320,9 +319,8 @@ Ask Codex:
 
 - **Other clients or destinations:** Follow [connect your client](../../mcp/overview.md#choose-your-client)
   using the same `$CAIRN_SOCKET`, an authorized token for `$COLLECTION`, and the
-  exact `--repo` string. Profiles created with `--destination local` reject
-  delivery to `hosted` profiles, and `shareable: false` notes are withheld from
-  `hosted` searches.
+  exact `--repo` string. Choose a hosted profile when a remote model will
+  receive the results. Either destination can retrieve the eligible decision.
 
 ## 6. Cleanup
 

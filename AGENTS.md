@@ -162,8 +162,9 @@ findings. Native `cairn_remember` defaults to repository scope; choose `scope:
 "task"` or `"run"` only when guidance belongs to the host's current search labels.
 For reusable project guidance keep repository scope. These labels are host
 configuration or conversation/session metadata, not execution attestation.
-Include source/verification context in the note, choose
-`--shareable` only for material suitable for hosted delivery, and supply a stable
+Include source and verification context. Save only material suitable for hosted
+delivery. Every enrolled client with access to the collection can retrieve
+eligible notes. Supply a stable
 `--request-id` when retrying. `--stdin` accepts a chosen note body. Do not capture
 raw sessions, private Council content, credentials or workspace dumps; ordinary
 capture does not confer authority or prove task success.

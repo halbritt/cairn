@@ -265,6 +265,7 @@ func TestScopeAuthorizationOrdinaryEditsAndHostedPolicyRevocation(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
+			markLocal(t, op, record.RecordID)
 			scopeGrant, err := op.Grant(ctx, GrantRequest{RequestID: uuid.NewString(), ParentID: root.ID, Principal: op.channel.Principal, Repo: repo, Capabilities: []string{"issue"}, Reason: "Grant revocable applicability authority"})
 			if err != nil {
 				t.Fatal(err)

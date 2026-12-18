@@ -19,7 +19,7 @@ import (
 const teamHelp = `Cairn team hierarchy configuration (authenticated API or --operator)
 
 Subcommands:
-  cairn team set-campaign --campaign NAME [--root-agent PRINCIPAL] [--description TEXT | --description-file PATH] [--out-of-chain-policy allow|warn|reroute] [--max-coordinator-age-seconds N] [--max-coordinator-compactions N] [--no-coordinator-limits] [--active | --inactive] [--expected-revision N] [--local | --shareable] [--request-id UUID]
+  cairn team set-campaign --campaign NAME [--root-agent PRINCIPAL] [--description TEXT | --description-file PATH] [--out-of-chain-policy allow|warn|reroute] [--max-coordinator-age-seconds N] [--max-coordinator-compactions N] [--no-coordinator-limits] [--active | --inactive] [--expected-revision N] [--request-id UUID]
   cairn team set-member --campaign NAME --member PRINCIPAL [--lead PRINCIPAL] [--role lead|worker|documentarian|dispatch] [--role-label TEXT] [--mandate RECORD@VERSION] [--expected-binding-revision N] [--active | --inactive] [--request-id UUID]
   cairn team get --campaign NAME
   cairn team list [--active-only] [--after CAMPAIGN] [--limit N]
@@ -90,8 +90,8 @@ func teamCommand(ctx context.Context, args []string, input io.Reader, client *lo
 	inactiveFlag := f.Bool("inactive", false, "mark campaign or member inactive")
 	expectedBindingRev := f.Int64("expected-binding-revision", 0, "current special-role binding revision for a replacement")
 	expectedRev := f.Int64("expected-revision", 0, "expected current revision")
-	localOnly := f.Bool("local", false, "set sensitivity to local")
-	shareableFlag := f.Bool("shareable", false, "set sensitivity to shareable")
+	localOnly := f.Bool("local", false, "compatibility flag, content is shared within its authorized scope")
+	shareableFlag := f.Bool("shareable", false, "compatibility flag, content is shared within its authorized scope")
 	maxCoordAge := f.Int("max-coordinator-age-seconds", 0, "coordinator session age threshold in seconds (defaults to 14400 on create; 0 clears)")
 	maxCoordComp := f.Int("max-coordinator-compactions", 0, "coordinator session compaction threshold (defaults to 3 on create; 0 clears)")
 	noCoordLimits := f.Bool("no-coordinator-limits", false, "disable default coordinator age and compaction handoff limits")

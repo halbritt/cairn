@@ -281,6 +281,7 @@ func TestClosureSessionCountsExcludeLocalOnlyObligations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, a, private.RecordID)
 	if _, err = a.PublishEvent(ctx, requestTo(private, b.channel.Principal), local); err != nil {
 		t.Fatal(err)
 	}

@@ -158,6 +158,7 @@ func TestSessionInboxPendingLatestUsesDeliveryEligibility(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				markLocal(t, sender, private.RecordID)
 				request.Ref = RecordVersionRef{private.RecordID, private.Version}
 				publicationDest = Destination{Name: "local", AllowLocal: true}
 			}

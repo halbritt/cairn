@@ -41,7 +41,7 @@ def check(binary, worker, root, environment, agent, repo):
             records = []
             for name in ["docs/semantic-discovery.md", "docs/opencode-tools.md"]:
                 records.append(call("remember", "--repo", repo, "--shareable", (project / name).read_text()))
-            private = call("remember", "--repo", repo, "PRIVATE_FIXTURE: excluded from hosted scoring.")
+            unflagged = call("remember", "--repo", repo, "Continue task memory across idle workers and sessions.")
             responses = []
             def search(label):
                 start = time.monotonic()
@@ -51,7 +51,7 @@ def check(binary, worker, root, environment, agent, repo):
                 assert result["discovery"]["state"] == "ready", result["status"]
                 pids = children()
                 assert len(pids) == 1, pids
-                assert private["record_id"] not in json.dumps(result)
+                assert unflagged["record_id"] in {e["record_id"] for e in result["index"]}
                 assert '"cache"' not in json.dumps(result) and '"vectors"' not in json.dumps(result)
                 (output / (label + ".json")).write_text(json.dumps(result, indent=2)+"\n")
                 responses.append(dict(case=label,seconds=elapsed,pid=next(iter(pids))))
@@ -82,7 +82,7 @@ def check(binary, worker, root, environment, agent, repo):
                 raise AssertionError("old handle survived edit and idle restart")
             released()
             report = dict(cases=responses,identical_score_digest=True,changed_body_pulled=True,
-                          stale_handle_refused=True,private_note_excluded=True,cache_not_in_response=True,
+                          stale_handle_refused=True,unflagged_note_included=True,cache_not_in_response=True,
                           restored_below_half_cold=responses[1]["seconds"] < responses[0]["seconds"]/2)
             (output / "report.json").write_text(json.dumps(report,indent=2)+"\n")
             print(json.dumps(report),flush=True)

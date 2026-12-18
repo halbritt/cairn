@@ -48,6 +48,7 @@ func TestInboxCursorPagesPrivacyAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, a, private.RecordID)
 	publishFixture(t, a, b, private, Destination{"local", true})
 	var ids []string
 	for range 3 {

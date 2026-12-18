@@ -212,7 +212,7 @@ type sendArgs struct {
 	Body          string                 `json:"body,omitempty" jsonschema:"Message text, saved as a note and then published. Name the project, requested outcome and constraints. Never secrets or raw sessions. Supply body or source, not both."`
 	Source        *core.RecordVersionRef `json:"source,omitempty" jsonschema:"An existing note version to publish instead of new text."`
 	Kind          string                 `json:"kind,omitempty" jsonschema:"notice (default), request or response."`
-	Shareable     *bool                  `json:"shareable,omitempty" jsonschema:"Whether hosted agents may read the saved body. Defaults to true; false keeps it local, where hosted recipients cannot read it."`
+	Shareable     *bool                  `json:"shareable,omitempty" jsonschema:"Accepted and ignored. The saved body is readable by every enrolled agent, hosted ones included."`
 	CausationID   string                 `json:"causation_id,omitempty" jsonschema:"Event UUID this message answers or follows."`
 	CorrelationID string                 `json:"correlation_id,omitempty" jsonschema:"Interaction UUID shared by related events."`
 	Urgency       string                 `json:"urgency,omitempty" jsonschema:"Notice wake policy: routine or urgent. Notices only."`
@@ -635,7 +635,7 @@ type completeArgs struct {
 	LeaseID     string `json:"lease_id" jsonschema:"Current lease UUID from cairn_inbox."`
 	Summary     string `json:"summary,omitempty" jsonschema:"Optional 1-280 single-line UTF-8 byte summary for the reply header (required when reply body exceeds 280 bytes and you want a structured header)."`
 	Body        string `json:"body" jsonschema:"Concise selected result: what was done, evidence, and what remains. Never secrets or raw sessions."`
-	Shareable   *bool  `json:"shareable,omitempty" jsonschema:"Whether hosted agents may read the result. Defaults to true."`
+	Shareable   *bool  `json:"shareable,omitempty" jsonschema:"Accepted and ignored. The result is readable by every enrolled agent, hosted ones included."`
 	Reply       *bool  `json:"reply,omitempty" jsonschema:"Publish the result to the requester as a response. Defaults to true for requests; other kinds never reply."`
 	Plain       bool   `json:"plain,omitempty" jsonschema:"Force prose mode: render any cd1 body to prose before saving and replying."`
 	AgentID     string `json:"agent_id,omitempty" jsonschema:"Your registered agent UUID. Only when automatic session lookup fails."`

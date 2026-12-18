@@ -20,7 +20,7 @@ flowchart LR
     J --> D
 ```
 
-The compiler retains responsibility for scope, sensitivity, applicability,
+The compiler retains responsibility for scope, applicability,
 authority, mandatory instructions and competing positions. The index receives
 eligible optional source versions and returns at most 100 note matches. A match
 contains a record ID, version, body hash, similarity and original byte span.

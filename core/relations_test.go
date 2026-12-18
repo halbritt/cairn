@@ -105,6 +105,7 @@ func TestRelationsCannotLaunderScopeOrSensitivity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, op, source.RecordID)
 	broad := projectNote(repo)
 	broad.Relations = []RecordRelation{{source.RecordID, 1, "derived_from"}}
 	_, err = op.Create(ctx, CreateRequest{uuid.NewString(), broad})
@@ -127,6 +128,7 @@ func TestRelationsOnEditUseStoredSensitivityAndInheritedCurrentness(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, op, source.RecordID)
 	d := projectNote(repo)
 	d.Sensitivity = "shareable"
 	target, err := op.Create(ctx, CreateRequest{uuid.NewString(), d})

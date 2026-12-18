@@ -390,7 +390,10 @@ func TestCampaignDeliveryReassignAwayDeliveredOnce(t *testing.T) {
 // Review F4: a shareable-destination member of a local campaign gets nothing,
 // whether it names the campaign or relies on resolution, and no presence hint.
 // (The destination-mismatch test above never reaches these guards.)
-func TestCampaignDeliveryLocalCampaignHiddenFromShareableMember(t *testing.T) {
+// A campaign set with the legacy local flag is an ordinary shareable
+// campaign (CAIRN-1152): its hosted member receives the ledger, can
+// acknowledge it and is named in presence hints.
+func TestCampaignDeliveryLegacyLocalFlagReachesShareableMember(t *testing.T) {
 	ctx := context.Background()
 	f := newNativeFixture(t)
 	localDst := Destination{Name: "local", AllowLocal: true}
@@ -401,32 +404,37 @@ func TestCampaignDeliveryLocalCampaignHiddenFromShareableMember(t *testing.T) {
 	}
 	worker := f.register(nativeAgent{Binding: "delta-share-worker"})
 	workerView := f.view(sessionRef(worker))
-	if _, err := rootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember", RootAgent: root.Inbox, Sensitivity: "local"}, localDst); err != nil {
-		t.Fatal(err)
+	campaign, err := rootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember", RootAgent: root.Inbox, Sensitivity: "local"}, localDst)
+	if err != nil || campaign.Sensitivity != "shareable" {
+		t.Fatalf("legacy local flag: %+v %v", campaign, err)
 	}
 	if _, err := rootView.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember", Member: worker.Inbox, Lead: root.Inbox, Role: "worker"}, localDst); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember", Kind: "assignment", ItemKey: "secret1", Owner: worker.Inbox, Status: "planned", Summary: "LOCAL-ONLY-SUMMARY"}, localDst); err != nil {
+	if _, err := rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember", Kind: "assignment", ItemKey: "secret1", Owner: worker.Inbox, Status: "planned", Summary: "FORMERLY-LOCAL-SUMMARY"}, localDst); err != nil {
 		t.Fatal(err)
 	}
 	out, err := workerView.CampaignLedgerDelta(ctx, CampaignLedgerDeltaRequest{Repo: f.repo, Campaign: "privmember"}, f.dest)
-	if err == nil || strings.Contains(out.Text, "LOCAL-ONLY") {
-		t.Fatalf("local campaign rendered to a shareable member by name: %+v %v", out, err)
+	if err != nil || !strings.Contains(out.Text, "FORMERLY-LOCAL-SUMMARY") {
+		t.Fatalf("hosted member of a legacy-local-flag campaign by name: %+v %v", out, err)
 	}
-	out, err = workerView.CampaignLedgerDelta(ctx, CampaignLedgerDeltaRequest{Repo: f.repo}, f.dest)
-	requireCode(t, err, "NOT_FOUND")
-	if strings.Contains(out.Text, "LOCAL-ONLY") {
-		t.Fatalf("local campaign rendered through resolution: %+v", out)
+	if resolved, err := workerView.CampaignLedgerDelta(ctx, CampaignLedgerDeltaRequest{Repo: f.repo}, f.dest); err != nil || resolved.Campaign != "privmember" {
+		t.Fatalf("hosted member of a legacy-local-flag campaign by resolution: %+v %v", resolved, err)
 	}
-	_, err = workerView.AckCampaignLedgerDelta(ctx, AckCampaignLedgerDeltaRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember",
-		Items: []CampaignDeltaAckItem{{Kind: "assignment", ItemKey: "secret1", Revision: 1}}}, f.dest)
-	if err == nil {
-		t.Fatal("shareable member acked a local campaign")
+	if _, err = workerView.AckCampaignLedgerDelta(ctx, AckCampaignLedgerDeltaRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privmember",
+		Items: []CampaignDeltaAckItem{{Kind: "assignment", ItemKey: "secret1", Revision: 1}}}, f.dest); err != nil {
+		t.Fatalf("hosted member ack: %v", err)
 	}
 	hb, err := f.receiver.HeartbeatAgent(ctx, sessionRef(worker), f.dest)
-	if err != nil || hb.LedgerCampaign != "" {
-		t.Fatalf("presence hint names a local campaign for a shareable session: %q %v", hb.LedgerCampaign, err)
+	if err != nil || hb.LedgerCampaign != "privmember" {
+		t.Fatalf("presence hint for a hosted member: %q %v", hb.LedgerCampaign, err)
+	}
+	// The local root session stays a local session.
+	if found, err := workerView.ResolveAgent(ctx, AgentDirectoryQuery{AgentID: root.AgentID}, f.dest); err != nil || found.State != "no-match" || len(found.Candidates) != 0 {
+		t.Fatalf("hosted member resolved the local root session: %+v %v", found, err)
+	}
+	if found, err := rootView.ResolveAgent(ctx, AgentDirectoryQuery{AgentID: root.AgentID}, localDst); err != nil || found.State != "unique" {
+		t.Fatalf("local caller cannot resolve the local root session: %+v %v", found, err)
 	}
 }
 

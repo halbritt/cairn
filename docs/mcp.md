@@ -294,8 +294,8 @@ budget and reads current state; restart if notes or semantic availability change
 
 With an ordinary agent profile, capture is A testimony. Select reusable knowledge
 with source/verification context; exclude raw sessions, private Council material
-and credentials. `shareable: true` explicitly permits hosted delivery. Default
-local notes do not appear in hosted searches. Capture does not promote authority.
+and credentials. Hosted clients can retrieve eligible notes, regardless of the
+old `shareable` argument. Capture does not promote authority.
 
 ### Choose capture scope
 
@@ -309,8 +309,7 @@ local notes do not appear in hosted searches. Capture does not promote authority
 
 Use `task` for guidance that belongs to the current task, such as an unfinished
 investigation's next step. Use `repository` for reusable project guidance.
-For example, add `"scope": "task"` to the usual selected `body`, stable
-`request_id` and, when appropriate, `shareable: true` capture arguments.
+For example, add `"scope": "task"` alongside `body` and a stable `request_id`.
 
 Labels come from MCP startup configuration. With `--codex-thread`, task/run
 capture requires the same valid `_meta.threadId` as search: task is
@@ -327,7 +326,7 @@ the stored draft. A task capture remains identical across runs of that task.
 
 To correct a saved note, search and pull its current body first. For a text-only
 correction, call `cairn_edit` with `record_id`, `expected_version`, a stable
-`request_id` UUID and the new `body`. Cairn preserves kind, scope, sensitivity,
+`request_id` UUID and the new `body`. Cairn preserves kind, scope,
 pins, relations and delegation attribution from that exact version. The new
 version records the authenticated writer. Supply exactly one of `body`, `append`, `replace`, `set_sections`, `draft` or `evidence_citations`.
 For a selected additive update, use `append` with the suffix and any separating
@@ -337,7 +336,7 @@ For a targeted correction, use [exact passage replacement](local-api.md#replace-
 to preserve text outside the selected passage.
 
 For a full replacement through `cairn_edit`,
-copy `kind`, `body`, `scope`, `claim_type` and any `sensitivity`, `pins`,
+copy `kind`, `body`, `scope`, `claim_type` and any `pins`,
 `relations`, `attributed_producer`, `attempt_id` and `result_ref` fields from
 the returned record into `draft`. Change the intended content and use the pulled
 record's ID and version. Keep source and verification context in the correction.
@@ -349,7 +348,7 @@ available. Neither replaces pulling the current note before editing.
 
 Retry with the exact same request ID and arguments. A new request using an old
 version returns `VERSION_CONFLICT`: search and pull again, reconcile the other
-edit, then submit a new request. Edits cannot change scope, sensitivity or pins,
+edit, then submit a new request. Edits cannot change scope or pins,
 nor revise B/C records. The tool rejects a draft outside the server's configured
 repository. It is marked as destructive because it revises existing content;
 the generated `--memory-only` host policy continues to allow only search and body
@@ -597,12 +596,12 @@ certificate. Preparation does not invoke `create`, `edit` or `supersede`.
 
 1. Read required context and pull plausible predecessors with their complete
    arguments. Check the whole current body, actual subject, scope, pins,
-   sensitivity and source evidence. A preview, score, date or larger version
+   and source evidence. A preview, score, date or larger version
    number does not establish that one record replaces another.
 2. For a correction to the same active A note, use `cairn_edit` with its
    `record_id`, current `expected_version`, a new mutation request UUID and the
    corrected body or exact passage replacement. Preserve unrelated content.
-   Ordinary edits cannot change scope, pins or sensitivity. Version conflicts
+   Ordinary edits cannot change scope or pins. Version conflicts
    require a fresh search/pull and reconciliation; do not blindly retry a newer
    expected version. Earlier bodies remain in history.
 3. For distinct knowledge, explicitly use `cairn_remember`. Existing save

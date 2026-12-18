@@ -142,7 +142,7 @@ and registered-session association checks apply. A recipient cannot use these
 operations to read siblings' responses through someone else's group.
 
 Group tables retain event/delivery references, not source or response bodies.
-Member reads check current sensitivity, lifecycle and exact-version availability.
+Member reads check current access, lifecycle and exact-version availability.
 An unavailable member response has `payload_available: false` and omits its
 result reference and member response event ID. Ordinary visible event metadata
 can remain in the observation history. A later privacy change or forgetting does

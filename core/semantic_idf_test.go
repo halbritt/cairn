@@ -19,6 +19,9 @@ func TestIndexedIDFOrdersCompoundEvidenceBeforeCommonTermCount(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if sensitivity == "local" {
+			markLocal(t, s, r.RecordID)
+		}
 		return r
 	}
 	spaced := create("rare key maintenance guidance", "shareable")

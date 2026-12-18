@@ -1345,6 +1345,7 @@ func TestAC26_DestinationCeilingAndSensitivityRevalidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create local note: %v", err)
 	}
+	markLocal(t, sessionB, localRec.RecordID)
 	// Respondent publishes response with 'local' source
 	_, err = sessionB.PublishEvent(ctx, PublishEventRequest{
 		RequestID:     uuid.NewString(),
@@ -1962,6 +1963,7 @@ func TestCreateWait_RetainedResponseSensitivityCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create local note: %v", err)
 	}
+	markLocal(t, sessionB, localRec.RecordID)
 	_, err = sessionB.PublishEvent(ctx, PublishEventRequest{
 		RequestID:   uuid.NewString(),
 		Repo:        repo,

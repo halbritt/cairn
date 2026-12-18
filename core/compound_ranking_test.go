@@ -38,6 +38,7 @@ func TestAdjacentCompoundIndexAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, s, private.RecordID)
 	d.Sensitivity = "shareable"
 	d.Scope.TaskID = "other"
 	if _, err = s.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: d}); err != nil {

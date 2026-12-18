@@ -31,8 +31,7 @@ Create an ordinary note:
     "kind": "lesson",
     "body": "The compiler diagnostic identified the dependency mismatch.",
     "scope": {"repo": "/path/to/repo", "task_id": "*", "run_id": "*"},
-    "claim_type": "self",
-    "sensitivity": "local"
+    "claim_type": "self"
   }
 }
 ```
@@ -48,8 +47,7 @@ Capture evidence deliberately with `cairn capture-evidence`:
   "request_id": "NEW_UUID",
   "repo": "/path/to/repo",
   "body": "Exact selected receipt or artifact bytes",
-  "source": "Named source and revision; this is a label, not a fetch URL",
-  "sensitivity": "local"
+  "source": "Named source and revision"
 }
 ```
 
@@ -67,8 +65,7 @@ Issue a scoped instruction with `cairn issue`:
     "kind": "instruction",
     "body": "Preserve user-authored files during this task.",
     "scope": {"repo": "/path/to/repo", "task_id": "*", "run_id": "*"},
-    "claim_type": "self",
-    "sensitivity": "local"
+    "claim_type": "self"
   },
   "mandatory": true,
   "category": "security",

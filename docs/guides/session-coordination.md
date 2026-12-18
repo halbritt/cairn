@@ -55,7 +55,7 @@ it fires.
 
 Write `assignment.txt` with the task, relevant context, constraints and expected
 result. With your own `agent_id` and `execution_id`, choose a new journal path for
-this send. This example is for a shareable assignment outside a campaign.
+this send. This example is for an assignment outside a campaign.
 
 ```sh
 install -d -m 0700 "$HOME/.local/share/cairn/send-journals"
@@ -63,7 +63,7 @@ journal="$HOME/.local/share/cairn/send-journals/review-001.json"
 cairn agent --token-file "$token_file" \
   --agent-id "$agent_id" --execution-id "$execution_id" \
   send --journal "$journal" --repo "$collection" --kind request --stdin \
-  --shareable --resolution resolution.json --summary 'Review the report' < assignment.txt
+  --resolution resolution.json --summary 'Review the report' < assignment.txt
 ```
 
 The helper saves a dedicated task-scoped source and publishes its exact
@@ -143,7 +143,7 @@ Work from the request only within your existing authorization.
 ## Complete, reply or acknowledge
 
 For a request, `complete` saves one selected result and records `handled` in
-one transaction. With an authorized shareable result in `result.txt`, extract
+one transaction. With an authorized result in `result.txt`, extract
 the claim identifiers and allocate a completion request UUID once:
 
 ```sh
@@ -152,7 +152,7 @@ lease_id=$(jq -er '.data.delivery.lease_id' claim.json)
 complete_id=$(uuidgen)
 cairn complete --token-file "$token_file" --repo "$collection" \
   --agent-id "$agent_id" --execution-id "$execution_id" \
-  --request-id "$complete_id" --lease "$lease_id" --stdin --shareable \
+  --request-id "$complete_id" --lease "$lease_id" --stdin \
   "$delivery_id" < result.txt
 ```
 

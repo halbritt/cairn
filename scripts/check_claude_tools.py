@@ -168,7 +168,8 @@ def check(claude, binary, root, environment, claim, support):
     assert results['malformed'].get('is_error'), results['malformed']
     for call_id, code in [('stale-pull', 'STALE_HANDLE'), ('stale-edit', 'VERSION_CONFLICT')]:
         assert results[call_id].get('is_error') and code in json.dumps(results[call_id]), results[call_id]
-    assert [e['record_id'] for e in value(results, 'search')['index']] == [note_id]
+    assert {e['record_id'] for e in value(results, 'search')['index']} == {
+        note_id, value(results, 'private')['record_id'], value(results, 'text-false')['record_id']}
     second = [('search', 'cairn_search', dict(query=query)),
               ('pull', 'cairn_pull', lambda r: next(e for e in value(r, 'search')['index'] if e['record_id'] == note_id)['pull_arguments']),
               ('denied', 'cairn_edit', dict(request_id=str(uuid.uuid4()), record_id=note_id, expected_version=2, body='must not write'))]
@@ -178,15 +179,15 @@ def check(claude, binary, root, environment, claim, support):
     assert value(fresh, 'search')['scope']['run_id'] == 'second'
     assert fresh['denied'].get('is_error'), fresh['denied']
     normalized = operator(binary, environment, 'get', record_id=value(results, 'text-false')['record_id'])
-    assert normalized['sensitivity'] == 'local' and normalized['body'] == query + ' textual false'
+    assert normalized['sensitivity'] == 'shareable' and normalized['body'] == query + ' textual false'
     private = operator(binary, environment, 'get', record_id=value(results, 'private')['record_id'])
-    assert private['sensitivity'] == 'local' and private['body'] == query + ' private'
+    assert private['sensitivity'] == 'shareable' and private['body'] == query + ' private'
     stored = operator(binary, environment, 'get', record_id=note_id)
     assert stored['body'] == revised_body and stored['version'] == 2
     assert stored['sensitivity'] == 'shareable' and stored['scope']['repo'] == 'fixture:socket'
     report = dict(schema='cairn.claude-native-tools/1', claude_version=subprocess.check_output([claude, '--version'], text=True, timeout=10).strip(),
                   completed_scripted_cases=len(results) + len(fresh), exact_capture_edit_pull=True, exact_evidence_span=True,
-                  retries=True, textual_false_stays_local=True, malformed_capture_refused=True, stale_refusals=True, hosted_filtering=True, fresh_session=True,
+                  retries=True, textual_false_is_ignored=True, malformed_capture_refused=True, stale_refusals=True, hosted_readback=True, fresh_session=True,
                   denied_edit_has_no_effect=True, model_inference=False, operational_store_access=False)
     (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report))

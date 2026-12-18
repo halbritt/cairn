@@ -83,7 +83,9 @@ func (s *Store) CaptureEvidence(ctx context.Context, req EvidenceRequest) (Evide
 		if s.channel.Instrumented {
 			witness = "instrumented"
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO cairn.evidence(evidence_id,repo,body,digest,source,witness,sensitivity) VALUES($1,$2,$3,$4,$5,$6,$7)`, id, req.Repo, body, digest[:], req.Source, witness, req.Sensitivity)
+		// Every evidence body is readable by every enrolled agent; the requested
+		// sensitivity is kept in the request digest only (CAIRN-1152).
+		_, err := tx.Exec(ctx, `INSERT INTO cairn.evidence(evidence_id,repo,body,digest,source,witness,sensitivity) VALUES($1,$2,$3,$4,$5,$6,'shareable')`, id, req.Repo, body, digest[:], req.Source, witness)
 		return Evidence{ID: id, Digest: hex.EncodeToString(digest[:]), Witness: witness, State: "resolvable"}, err
 	})
 }

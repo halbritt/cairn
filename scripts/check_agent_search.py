@@ -103,7 +103,8 @@ def check(binary, root, environment, grant, claim, support):
     hosted = call(['agent', '--token-file', str(root / 'hosted.token'), 'search', '--repo', scope['repo'],
                    '--task', scope['task_id'], '--run', scope['run_id'], 'socket'])['data']
     assert hosted['destination'] == dict(name='hosted', allow_local=False)
-    assert all(e['record_id'] == claim['record_id'] for e in hosted['index'])
+    assert {e['record_id'] for e in hosted['index']} == {e['record_id'] for e in view['index']}
+    assert any(e['record_id'] == claim['record_id'] for e in hosted['index'])
     empty = call([*agent, 'search', '--repo', scope['repo'], '--task', scope['task_id'], '--run', scope['run_id'], 'unmatchedmarker'])['data']
     assert empty['index'] == [] and empty['selected'] == view['selected']
     browse_args = [*agent, 'search', '--repo', scope['repo'], '--task', scope['task_id'], '--run', scope['run_id'], '--browse']

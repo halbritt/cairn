@@ -329,6 +329,7 @@ func TestNoticeIntentSensitivityForgottenSourceTopicAndReplayGuards(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, sender, localRec.RecordID)
 	localDest := Destination{Name: "local", AllowLocal: true}
 	if _, err := sender.PublishEvent(ctx, PublishEventRequest{
 		RequestID: uuid.NewString(), Kind: "notice", Action: "review", Ref: RecordVersionRef{RecordID: localRec.RecordID, Version: 1},

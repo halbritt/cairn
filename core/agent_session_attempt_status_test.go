@@ -308,6 +308,7 @@ func TestSessionInboxAttemptStatusRespectsDestinationPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, f.sender, private.RecordID)
 	_, err = f.sender.PublishEvent(ctx, PublishEventRequest{RequestID: uuid.NewString(), Kind: "request", Ref: RecordVersionRef{private.RecordID, private.Version}, Destination: EventDestination{Type: "agent", Name: a.Inbox}}, local)
 	if err != nil {
 		t.Fatal(err)

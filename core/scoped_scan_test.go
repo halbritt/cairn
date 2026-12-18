@@ -108,6 +108,9 @@ func TestScanBeyondBoundKeepsPrivilegedAndNewestVisibleRecords(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if sensitivity == "local" {
+			markLocal(t, s, r.RecordID)
+		}
 		return r.RecordID
 	}
 	issue := func(key string) string {
@@ -243,6 +246,9 @@ func TestHostedScanBoundCountsOnlyVisiblePrivilegedRecords(t *testing.T) {
 		r, err := s.Issue(ctx, IssueRequest{RequestID: uuid.NewString(), Draft: d, GrantID: root.ID, Mandatory: mandatory, PolicyKey: key, Reason: "Required context"})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if sensitivity == "local" {
+			markLocal(t, s, r.RecordID)
 		}
 		return r.RecordID
 	}
@@ -563,6 +569,9 @@ func TestHostedScanLocalRecordsSeedNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if sensitivity == "local" {
+			markLocal(t, s, r.RecordID)
+		}
 		return r.RecordID
 	}
 	dispute := func(a, b string) {
@@ -581,6 +590,7 @@ func TestHostedScanLocalRecordsSeedNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, s, instruction.RecordID)
 	second := create("needlequartz second visible counterpart", "shareable")
 	dispute(instruction.RecordID, second)
 	var newer []string

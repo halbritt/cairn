@@ -147,7 +147,8 @@ def check(binary, root, environment, opencode, claim, support):
     assert invoke('remember', capture) == saved
     invoke('remember', dict(capture, body='different payload'), 'IDEMPOTENCY_CONFLICT')
     invoke('remember', dict(capture, pins=dict(task_phase='implementation')), 'IDEMPOTENCY_CONFLICT')
-    local_args = dict(request_id=str(uuid.uuid4()), body=capture['body'])
+    unflagged_marker = 'unflagged' + uuid.uuid4().hex
+    local_args = dict(request_id=str(uuid.uuid4()), body=unflagged_marker)
     for invalid in ({'shareable': 'false'}, {'shareable': 0}, {'shareable': None},
                     {'kind': 7}, {'body': [capture['body']]}, {'unexpected': True},
                     {'pins': {'task_phaze': 'validation'}}, {'pins': {'task_phase': 7}},
@@ -157,8 +158,9 @@ def check(binary, root, environment, opencode, claim, support):
     local = invoke('remember', local_args)
     local_record = json.loads(subprocess.run([binary, 'get', local['record_id']], env=environment,
                              capture_output=True, text=True, check=True, timeout=15).stdout)['data']
-    assert local_record['kind'] == 'note' and local_record['sensitivity'] == 'local'
+    assert local_record['kind'] == 'note' and local_record['sensitivity'] == 'shareable'
     assert not local_record.get('pins'), local_record
+    assert [e['record_id'] for e in invoke('search', dict(query=unflagged_marker))['index']] == [local['record_id']]
     for context in ({}, {'task_phase': 'implementation'}):
         settings_path.write_text(json.dumps(dict(settings, context=context)))
         assert not invoke('search', dict(query=marker))['index']
@@ -235,7 +237,7 @@ def check(binary, root, environment, opencode, claim, support):
         invoke('search', args, 'INVALID_REQUEST')
     browse = invoke('search', dict(browse=True))
     assert browse['scope']['repo'] == settings['repo'] and browse['destination'] == first['destination']
-    assert local['record_id'] not in json.dumps(browse)
+    assert local['record_id'] in {entry['record_id'] for entry in browse['index']}
     browsed = next(entry for entry in browse['index'] if entry['record_id'] == saved['record_id'])
     assert invoke('pull', browsed['pull_arguments'])['selection']['record']['body'] == capture['body']
     ranked_page = invoke('search', dict(query=marker, offset=0))

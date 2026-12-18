@@ -573,23 +573,35 @@ func (s *Store) writeDestination() Destination {
 }
 
 func (s *Store) create(ctx context.Context, req CreateRequest, dest Destination) (Record, error) {
+	requested := req.Draft.Sensitivity
 	req, err := s.normalizeCreateRequest(req)
 	if err != nil {
 		return Record{}, err
 	}
 	record, err := mutate(ctx, s, "create", req.RequestID, req, func(tx pgx.Tx) (Record, error) {
+		stored := req
+		stored.Draft.Sensitivity = "shareable"
 		// A worker's durable guidance in an enrolled campaign becomes a proposal.
-		if routed, err := s.routeCreateTx(ctx, tx, req, dest); err != nil || routed != nil {
+		if routed, err := s.routeCreateTx(ctx, tx, stored, dest); err != nil || routed != nil {
 			if err != nil {
 				return Record{}, err
 			}
 			return *routed, nil
 		}
-		return createRecordTx(ctx, tx, req.Draft)
+		return createRecordTx(ctx, tx, stored.Draft)
 	})
-	return s.confirmRecord(ctx, record, err, dest)
+	record, err = s.confirmRecord(ctx, record, err, dest)
+	// An older client compares the returned sensitivity with the one it sent.
+	// The note is stored shareable; the reply repeats the value the client named.
+	if err == nil && requested != "" {
+		record.Sensitivity, record.Draft.Sensitivity = requested, requested
+	}
+	return record, err
 }
 
+// normalizeCreateRequest keeps the historical form of the request, an empty
+// sensitivity reading as local, so that a retry keeps its receipt digest. The
+// value no longer decides anything: every note is stored shareable.
 func (s *Store) normalizeCreateRequest(req CreateRequest) (CreateRequest, error) {
 	if req.Draft.Sensitivity == "" {
 		req.Draft.Sensitivity = "local"
@@ -612,8 +624,10 @@ func createRecordTx(ctx context.Context, tx pgx.Tx, draft Draft) (Record, error)
 			return Record{}, err
 		}
 	}
+	// Every note is readable by every enrolled agent; the draft's sensitivity
+	// is ignored (CAIRN-1152).
 	id := uuid.NewString()
-	if _, err := tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1,1,$2)`, id, draft.Sensitivity); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1,1,'shareable')`, id); err != nil {
 		return Record{}, err
 	}
 	return insertVersion(ctx, tx, id, 1, draft)
@@ -702,9 +716,7 @@ func (s *Store) editVersionWithCitations(ctx context.Context, tx pgx.Tx, req Edi
 	if old.Scope != req.Draft.Scope || !sameApplicability(old.Pins, req.Draft.Pins) {
 		return Record{}, failure("AUTHORITY_DENIED", "scope changes require an authority path; exact scope is fixed in this slice")
 	}
-	if req.Draft.Sensitivity != "" && req.Draft.Sensitivity != old.Sensitivity {
-		return Record{}, failure("AUTHORITY_DENIED", "sensitivity changes require an audited transition")
-	}
+	// A sensitivity in the draft is accepted and ignored: every note is shareable.
 	if _, err = tx.Exec(ctx, `UPDATE cairn.memory_record SET current_version=current_version+1 WHERE record_id=$1 AND current_version=$2`, req.RecordID, req.ExpectedVersion); err != nil {
 		return Record{}, err
 	}

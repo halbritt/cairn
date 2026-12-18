@@ -34,7 +34,7 @@ cairn ledger send --token-file "$profile_token_file" --agent-id "$agent_id" \
   --execution-id "$execution_id" --repo "$collection" --campaign "$campaign" \
   --op-key "$report_key" --to "$operator_principal" --kind notice --action none \
   --correlation-id "$issue_id" --summary "Archive manifest check" \
-  --plain --shareable --stdin < selected-report.json
+  --plain --stdin < selected-report.json
 ```
 
 Publication and association commit together. A causal notice addressed elsewhere, a topic delivery or a third party's proposed match does not join the issue automatically. The operator can associate another station's actual direct notice using `cairn swarm issue-link` with this shape on stdin.

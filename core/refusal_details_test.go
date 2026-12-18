@@ -37,6 +37,7 @@ func TestRefusedCompileRetainsPartialVisibleDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, op, hidden.RecordID)
 	request := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: "diagnostic QUERY_REFUSAL_CANARY", Purpose: "context", AvailableTokens: 256}
 	_, err = op.Compile(ctx, request, Destination{"hosted", false})
 	requireCode(t, err, "BUDGET_REFUSED")

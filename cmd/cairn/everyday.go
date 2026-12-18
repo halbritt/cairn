@@ -124,7 +124,7 @@ func newRememberFlags() (*flag.FlagSet, *rememberOptions) {
 	options.fromStdin = f.Bool("stdin", false, "read note text from stdin instead of arguments")
 	options.repo = f.String("repo", defaultRepo(), "repository identity")
 	options.kind = f.String("kind", "note", "record kind")
-	options.share = f.Bool("shareable", false, "allow hosted delivery")
+	options.share = f.Bool("shareable", false, "compatibility flag, content is shared within its authorized scope")
 	options.task = f.String("task", "*", "task scope")
 	options.run = f.String("run", "*", "run scope")
 	options.request = generatedUUIDFlag(f, "request-id", "retry identity")

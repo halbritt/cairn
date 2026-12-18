@@ -364,66 +364,72 @@ func TestTeamHierarchyAuthorizationCyclesAndSensitivityIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := leadAView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
+	// The legacy local flag sets up an ordinary shareable campaign
+	// (CAIRN-1152): hosted readers see it, its hierarchy routes shareable
+	// events, and authority checks are unchanged.
+	if c, err := leadAView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "local-camp", RootAgent: leadA.Inbox,
 		OutOfChainPolicy: "reroute", Sensitivity: "local",
-	}, localDest); err != nil {
-		t.Fatal(err)
+	}, localDest); err != nil || c.Sensitivity != "shareable" {
+		t.Fatalf("legacy local flag: %+v %v", c, err)
 	}
 	if _, err := workerAView.SetTeamMember(ctx, SetTeamMemberRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "local-camp", Member: workerA.Inbox, Lead: leadA.Inbox, Role: "worker",
 	}, localDest); err != nil {
 		t.Fatal(err)
 	}
-	_, err = leadAView.GetTeamCampaign(ctx, GetTeamCampaignRequest{Repo: f.repo, Campaign: "local-camp"}, f.dest)
-	requireCode(t, err, "NOT_FOUND")
+	if c, err := leadAView.GetTeamCampaign(ctx, GetTeamCampaignRequest{Repo: f.repo, Campaign: "local-camp"}, f.dest); err != nil || c.Sensitivity != "shareable" {
+		t.Fatalf("hosted read of a legacy-flag campaign: %+v %v", c, err)
+	}
 	_, err = workerAView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "local-camp", RootAgent: leadA.Inbox,
 	}, f.dest)
 	requireCode(t, err, "AUTHORITY_DENIED")
-	_, err = leadAView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
-		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "local-camp", OutOfChainPolicy: "allow",
-	}, f.dest)
-	requireCode(t, err, "AUTHORITY_DENIED")
 
-	// Shareable event under local reroute campaign is NOT rerouted (does not leak local lead into shareable Destination) and redacts Routing on hosted reads & replay!
+	// An out-of-chain shareable request is rerouted to the lead, and a hosted
+	// replay returns the same routing.
 	pubReqID := uuid.NewString()
-	evLocalPubShareable, err := workerAView.PublishEvent(ctx, PublishEventRequest{
-		RequestID: pubReqID, Repo: f.repo, Kind: "notice", Action: "review",
+	rerouted, err := workerAView.PublishEvent(ctx, PublishEventRequest{
+		RequestID: pubReqID, Repo: f.repo, Kind: "request", Summary: "Out of chain under a legacy-flag campaign",
 		Ref:         RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
 		Destination: EventDestination{Type: "agent", Name: root.Inbox},
 	}, localDest)
-	if err != nil || evLocalPubShareable.Destination.Name != root.Inbox || evLocalPubShareable.Routing == nil || evLocalPubShareable.Routing.Rerouted || evLocalPubShareable.Routing.LocalOnly {
-		t.Fatalf("local caller publishing shareable event under local reroute campaign: got %+v %v", evLocalPubShareable, err)
+	if err != nil || rerouted.Routing == nil || !rerouted.Routing.Rerouted || rerouted.Routing.LocalOnly || rerouted.Destination.Name != leadA.Inbox {
+		t.Fatalf("out-of-chain request under a legacy-flag reroute campaign: %+v %v", rerouted, err)
 	}
-	// Replay of the exact same RequestID on hosted destination must redact Routing!
-	evReplayHosted, err := workerAView.PublishEvent(ctx, PublishEventRequest{
-		RequestID: pubReqID, Repo: f.repo, Kind: "notice", Action: "review",
+	replay, err := workerAView.PublishEvent(ctx, PublishEventRequest{
+		RequestID: pubReqID, Repo: f.repo, Kind: "request", Summary: "Out of chain under a legacy-flag campaign",
 		Ref:         RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
 		Destination: EventDestination{Type: "agent", Name: root.Inbox},
 	}, f.dest)
-	if err != nil || evReplayHosted.Routing != nil {
-		t.Fatalf("hosted replay leaked local campaign routing: %+v %v", evReplayHosted.Routing, err)
+	if err != nil || replay.EventID != rerouted.EventID || replay.Routing == nil || !replay.Routing.Rerouted || replay.Destination.Name != leadA.Inbox {
+		t.Fatalf("hosted replay of a rerouted request: %+v %v", replay, err)
 	}
-	// Shareable topic publication must NOT match direct_reports_only from a local-sensitivity campaign!
-	localSubTopic := "team.local.leakcheck"
+	// The lead's direct-reports subscription receives its worker's topic notice.
+	topic := "team.legacy.reports"
 	if _, err := leadAView.SetSubscription(ctx, SubscriptionRequest{
-		RequestID: uuid.NewString(), Repo: f.repo, Topic: localSubTopic, Active: true,
+		RequestID: uuid.NewString(), Repo: f.repo, Topic: topic, Active: true,
 		Filter: &SubscriptionFilter{DirectReportsOnly: true},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	shareableTopicEv, err := workerAView.PublishEvent(ctx, PublishEventRequest{
+	topicEv, err := workerAView.PublishEvent(ctx, PublishEventRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Kind: "notice", Action: "review",
 		Ref:         RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
-		Destination: EventDestination{Type: "topic", Name: localSubTopic},
+		Destination: EventDestination{Type: "topic", Name: topic},
 	}, f.dest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stTopicHosted, err := workerAView.AgentEventStatus(ctx, EventStatusRequest{EventID: shareableTopicEv.EventID}, f.dest)
-	if err != nil || len(stTopicHosted.Deliveries) != 0 {
-		t.Fatalf("shareable topic publication leaked local campaign direct_reports_only edge: %+v %v", stTopicHosted.Deliveries, err)
+	status, err := workerAView.AgentEventStatus(ctx, EventStatusRequest{EventID: topicEv.EventID}, f.dest)
+	if err != nil || len(status.Deliveries) != 1 || status.Deliveries[0].Consumer != leadA.Inbox {
+		t.Fatalf("direct-reports topic under a legacy-flag campaign: %+v %v", status.Deliveries, err)
+	}
+	// Its root may update it from a hosted destination, as any campaign.
+	if c, err := leadAView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "local-camp", OutOfChainPolicy: "allow",
+	}, f.dest); err != nil || c.OutOfChainPolicy != "allow" {
+		t.Fatalf("hosted root update of a legacy-flag campaign: %+v %v", c, err)
 	}
 }
 

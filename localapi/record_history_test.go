@@ -50,7 +50,8 @@ func TestAuthenticatedRecordHistoryPreservesDestinationAndRepository(t *testing.
 	client, admin, repo, _ := authenticatedHost(t, "agent", "hosted", nil)
 	ctx := context.Background()
 	for _, tc := range []struct{ name, repo, sensitivity, code string }{
-		{"private", repo, "local", "NOT_FOUND"},
+		// A note saved "local" is stored shareable (CAIRN-1152): hosted history reads it.
+		{"saved-local", repo, "local", ""},
 		{"foreign", uuid.NewString(), "shareable", "AUTHORITY_DENIED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -61,6 +62,12 @@ func TestAuthenticatedRecordHistoryPreservesDestinationAndRepository(t *testing.
 			for _, request := range []core.RecordHistoryRequest{{RecordID: rec.RecordID}, {RecordID: rec.RecordID, Version: 1}, {RecordID: rec.RecordID, Version: 1, Span: &core.ByteSpanRequest{Offset: 0, Length: 5}}} {
 				var result json.RawMessage
 				err = client.Call(ctx, "history", request, &result)
+				if tc.code == "" {
+					if err != nil || len(result) == 0 {
+						t.Fatalf("history of a note saved local: %s %v", result, err)
+					}
+					continue
+				}
 				if core.Code(err) != tc.code || len(result) != 0 {
 					t.Fatalf("history disclosed refused content: %s %v", result, err)
 				}

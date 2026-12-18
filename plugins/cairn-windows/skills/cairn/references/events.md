@@ -141,9 +141,8 @@ cairn inbox next $S
 3. The lease lasts five minutes. For longer work, renew it before it expires
    with `cairn renew $S --lease LEASE_UUID DELIVERY_UUID`.
 4. For a request, record a concise result with `cairn complete $S --request-id
-   UUID --lease LEASE_UUID --shareable --stdin DELIVERY_UUID`. Without
-   `--shareable` the result stays local and a hosted requester cannot read the
-   reply. Then publish the returned `data.result` to the sender with a separate
+   UUID --lease LEASE_UUID --stdin DELIVERY_UUID`. Use only content suitable
+   for hosted delivery. Then publish the returned `data.result` to the sender with a separate
    request UUID: `cairn publish $S --request-id REPLY_UUID --kind response
    --to FROM --causation-id EVENT_UUID --version VERSION RECORD_UUID`, adding
    `--correlation-id CORRELATION_UUID` when the request has one and `--summary
@@ -202,7 +201,7 @@ conversations or subagents share one process), pass `agent_id` and
   **required `action` on notices** (`none|review|decide`), `summary` (required
   when body > 280 bytes), `supersedes` (topic key for repeatable updates),
   `blocker`, `urgency` (`routine` or `urgent`, notices only), `causation_id`,
-  `correlation_id` and `shareable` (defaults to `true`). Never push standing
+  and `correlation_id`. Never push standing
   preferences, cadence or recurring reminders as repeated notices—save them via
   `cairn_remember`/`cairn_edit`. Retry uncertain calls with the exact
   `request_id` and arguments. Pool routing and request deadlines/response-groups
@@ -223,7 +222,7 @@ conversations or subagents share one process), pass `agent_id` and
   `lease_id` and the result as `body`. It commits the result and marks the
   request handled, then replies with the request's event and correlation IDs
   unless `reply: false`.
-  Its result is shareable unless you pass `shareable: false`. Pass `summary`
+  Pass `summary`
   (one line, at most 280 bytes) whenever the result body is longer than 280
   bytes: completion commits first, and the reply is refused without it.
   Check `reply_event_id` and `reply_error`. With `reply_pending: true`, the
@@ -269,7 +268,7 @@ as the task label and `*` as the run label. With the configured hosted profile:
 ```sh
 cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" remember \
   --repo "$CAIRN_COLLECTION" --task "coordination/$cairn_publish_request" --run '*' \
-  --request-id "$cairn_source_request" --shareable --stdin < assignment.txt
+  --request-id "$cairn_source_request" --stdin < assignment.txt
 ```
 
 Check the returned scope, then publish its exact record ID/version using the
@@ -352,7 +351,7 @@ Persist the selected result and completion together:
 
 ```sh
 cairn complete --profile NAME --request-id REQUEST_UUID --lease LEASE_UUID \
-  --shareable --stdin DELIVERY_UUID < selected-result.txt
+  --stdin DELIVERY_UUID < selected-result.txt
 ```
 
 Use `ack` with the same identifiers when no result note is needed. `retry
@@ -391,11 +390,11 @@ cairn ledger set --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UU
 
 cairn ledger send --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID \
   --campaign CAMPAIGN --op-key send-slice-1 --to agent/WORKER_UUID --kind request \
-  --shareable --stdin --item-key slice-1 --summary 'Dispatch slice-1' < assignment.txt
+  --stdin --item-key slice-1 --summary 'Dispatch slice-1' < assignment.txt
 
 cairn ledger complete --token-file TOKEN --agent-id WORKER_UUID --execution-id WORKER_EXEC \
   --campaign CAMPAIGN --op-key complete-slice-1 --lease LEASE_UUID \
-  --reply-to agent/LEAD_UUID --shareable --stdin --item-key slice-1 \
+  --reply-to agent/LEAD_UUID --stdin --item-key slice-1 \
   --summary 'Slice-1 done' DELIVERY_UUID < result.txt
 
 cairn ledger get --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID --campaign CAMPAIGN
@@ -468,7 +467,7 @@ user to name the project or objective.
 ## Pools and automatic workers
 
 For fresh work on any eligible account, publish with `--pool coding
---workspace "$PWD" --kind request`, an exact shareable
+--workspace "$PWD" --kind request`, an exact
 source version and a stable request UUID. Optional `--harness`, `--model` and
 repeated `--capability` match configured launcher metadata exactly; the current
 `code` and `review` labels do not demonstrate skill or provider capacity.

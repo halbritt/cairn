@@ -568,7 +568,19 @@ func TestToolsUseAuthenticatedStore(t *testing.T) {
 	args.RequestID = uuid.NewString()
 	args.Shareable = false
 	args.Body = "socketguide private material"
-	invoke("cairn_remember", args, "")
+	// shareable=false is accepted and ignored: the note is stored shareable (CAIRN-1152).
+	var unmarked struct {
+		RecordID string `json:"record_id"`
+	}
+	if err = json.Unmarshal(invoke("cairn_remember", args, ""), &unmarked); err != nil || unmarked.RecordID == "" {
+		t.Fatalf("remember without shareable: %+v %v", unmarked, err)
+	}
+	if stored, err := op.Get(ctx, unmarked.RecordID); err != nil || stored.Sensitivity != "shareable" {
+		t.Fatalf("remember without shareable stored: %+v %v", stored, err)
+	}
+	// Read paths still honor a row that an older binary stored local; the rest
+	// of this test starts from one.
+	markLocal(t, dsn, unmarked.RecordID)
 	args.RequestID = uuid.NewString()
 	args.Kind = "instruction"
 	invoke("cairn_remember", args, "INVALID_REQUEST")
@@ -699,7 +711,9 @@ func TestToolsUseAuthenticatedStore(t *testing.T) {
 	edit.RequestID = uuid.NewString()
 	invoke("cairn_edit", edit, "VERSION_CONFLICT")
 	edit.ExpectedVersion = 2
-	for _, field := range []string{"repo", "scope", "sensitivity", "pins"} {
+	// A differing sensitivity is accepted and ignored (CAIRN-1152); see
+	// localapi TestNotesSavedWithoutShareableReachHostedAgents.
+	for _, field := range []string{"repo", "scope", "pins"} {
 		refused := edit
 		refused.RequestID = uuid.NewString()
 		switch field {
@@ -707,8 +721,6 @@ func TestToolsUseAuthenticatedStore(t *testing.T) {
 			refused.Draft.Scope.Repo = "outside"
 		case "scope":
 			refused.Draft.Scope.TaskID = "different-task"
-		case "sensitivity":
-			refused.Draft.Sensitivity = "local"
 		case "pins":
 			refused.Draft.Pins = &core.Applicability{TaskClass: "different-class"}
 		}
@@ -855,8 +867,13 @@ func TestToolsUseAuthenticatedStore(t *testing.T) {
 					}
 					ids[mode] = identity.RecordID
 					record, err := op.Get(ctx, identity.RecordID)
-					if err != nil || record.Scope != want || record.Class != "A" || record.ObservedWriter != "agent:mcp-test" || record.Witness != "testimony" || (record.Sensitivity == "local") != (mode == "private") || record.Pins != nil {
+					if err != nil || record.Scope != want || record.Class != "A" || record.ObservedWriter != "agent:mcp-test" || record.Witness != "testimony" || record.Sensitivity != "shareable" || record.Pins != nil {
 						t.Fatalf("%s capture: %+v %v", mode, record, err)
+					}
+					if mode == "private" {
+						// Stored shareable (CAIRN-1152); the scope checks that
+						// follow start from a row an older binary stored local.
+						markLocal(t, dsn, identity.RecordID)
 					}
 					if mode == "task" {
 						args["scope"] = "run"
@@ -910,7 +927,9 @@ func TestToolsUseAuthenticatedStore(t *testing.T) {
 		var old recordWriteResult
 		json.Unmarshal(invoke("cairn_remember", rememberArgs{RequestID: uuid.NewString(), Body: oldBody, Kind: "procedure", Shareable: true}, ""), &old)
 		// A hosted preflight must not disclose even a closer local-only source.
-		invoke("cairn_remember", rememberArgs{RequestID: uuid.NewString(), Body: "predecessorbeacon private fixture", Kind: "procedure"}, "")
+		var hidden recordWriteResult
+		json.Unmarshal(invoke("cairn_remember", rememberArgs{RequestID: uuid.NewString(), Body: "predecessorbeacon private fixture", Kind: "procedure"}, ""), &hidden)
+		markLocal(t, dsn, hidden.RecordID)
 		allowance := 8000
 		args := prepareNoteArgs{Query: "predecessorbeacon", MemoryBudgetBytes: &allowance, RequestID: uuid.NewString()}
 		var prepared searchResult
@@ -1157,5 +1176,20 @@ func TestCodexThreadRequiresValidMetadata(t *testing.T) {
 				t.Fatalf("metadata %q: %+v %v", thread, result, err)
 			}
 		}
+	}
+}
+
+// markLocal sets a note to the local label that an older binary stored
+// (before migration 119, CAIRN-1152). Read paths still honor such a row.
+func markLocal(t *testing.T, dsn, recordID string) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	if _, err = db.Exec(ctx, `UPDATE cairn.memory_record SET sensitivity='local' WHERE record_id=$1`, recordID); err != nil {
+		t.Fatal(err)
 	}
 }

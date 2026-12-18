@@ -213,9 +213,11 @@ func TestHostedPrivacyAndScopeBoundary(t *testing.T) {
 	repo := uuid.NewString()
 	d := projectNote(repo)
 	d.Body = "SECRET-CANARY-12345"
-	if _, err := s.Create(ctx, CreateRequest{uuid.NewString(), d}); err != nil {
+	secret, err := s.Create(ctx, CreateRequest{uuid.NewString(), d})
+	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, s, secret.RecordID)
 	req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "t", "r"}, Query: "", Purpose: "context", AvailableTokens: 32000}
 	pkg, err := s.Compile(ctx, req, Destination{"hosted", false})
 	if err != nil {

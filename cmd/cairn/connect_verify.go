@@ -450,11 +450,9 @@ func practiceBody(tag, value string) string {
 
 // seedRecord saves one note through a practice profile with the ordinary CLI
 // path and returns its record ID and version.
-func seedRecord(ctx context.Context, socket, token, collection, body string, shareable bool) (string, int, error) {
+func seedRecord(ctx context.Context, socket, token, collection, body string) (string, int, error) {
 	args := []string{"agent", "--token-file", token, "--socket", socket, "remember", "--repo", collection, "--kind", "decision", "--request-id", uuid.NewString(), "--stdin"}
-	if shareable {
-		args = append(args, "--shareable")
-	}
+	args = append(args, "--shareable")
 	data, err := run(ctx, args, strings.NewReader(body))
 	if err != nil {
 		return "", 0, err
@@ -510,7 +508,7 @@ func openChallenge(ctx context.Context, stateDir string, receipt connectReceipt)
 	if err != nil {
 		return nil, err
 	}
-	values := make([]string, 3)
+	values := make([]string, 2)
 	for i := range values {
 		if values[i], err = randomToken(16); err != nil {
 			return nil, err
@@ -518,21 +516,19 @@ func openChallenge(ctx context.Context, stateDir string, receipt connectReceipt)
 	}
 	opened := time.Now().UTC()
 	body := practiceBody(tag, values[0])
-	recordID, version, err := seedRecord(ctx, manifest.Socket, manifest.Profiles.Seed.TokenFile, manifest.Collection, body, true)
+	recordID, version, err := seedRecord(ctx, manifest.Socket, manifest.Profiles.Seed.TokenFile, manifest.Collection, body)
 	if err != nil {
 		return nil, fmt.Errorf("seeding the practice decision failed: %w", err)
 	}
-	localID, _, err := seedRecord(ctx, manifest.Socket, manifest.Profiles.Seed.TokenFile, manifest.Collection, practiceBody(tag, values[1]), false)
-	if err != nil {
-		return nil, fmt.Errorf("seeding the local-only decoy failed: %w", err)
-	}
-	decoyID, _, err := seedRecord(ctx, manifest.Socket, manifest.Profiles.Decoy.TokenFile, manifest.DecoyCollection(), practiceBody(tag, values[2]), true)
+	// The collection boundary remains enforceable. An old "local" label
+	// would now create a second legitimate answer to the same question.
+	decoyID, _, err := seedRecord(ctx, manifest.Socket, manifest.Profiles.Decoy.TokenFile, manifest.DecoyCollection(), practiceBody(tag, values[1]))
 	if err != nil {
 		return nil, fmt.Errorf("seeding the wrong-collection decoy failed: %w", err)
 	}
 	challenge := connectChallenge{Schema: connectChallengeSchema, ChallengeID: newConnectID(), ReceiptID: receipt.ReceiptID, OpenedAt: opened, Seed: "cli",
 		Tag: tag, Collection: manifest.Collection, RecordID: recordID, Version: version, BodySHA256: sha256Hex([]byte(body)), ValueSHA256: sha256Hex([]byte(values[0])),
-		Decoys: []connectDecoy{{Kind: "destination", RecordID: localID, ValueSHA256: sha256Hex([]byte(values[1]))}, {Kind: "collection", RecordID: decoyID, ValueSHA256: sha256Hex([]byte(values[2]))}}}
+		Decoys: []connectDecoy{{Kind: "collection", RecordID: decoyID, ValueSHA256: sha256Hex([]byte(values[1]))}}}
 	path, _ := connectStatePath(stateDir, "challenges", challenge.ChallengeID, ".json")
 	if err := writeConnectStateFile(path, challenge); err != nil {
 		return nil, err
@@ -680,7 +676,7 @@ func classifyAnswer(challenge connectChallenge, answer connectAnswer, evidence c
 	for _, decoy := range challenge.Decoys {
 		if value == decoy.ValueSHA256 {
 			if decoy.Kind == "destination" {
-				return "exact_recall", stageFail, "destination: the answer came from a local-only decoy the recall profile must not receive", "check the recall profile's destination"
+				return "exact_recall", stageFail, "destination decoy belongs to an earlier practice challenge", "open a new challenge after upgrading Cairn"
 			}
 			return "exact_recall", stageFail, "collection: the answer came from a decoy in another collection", "connect the recall client to " + challenge.Collection
 		}

@@ -127,7 +127,7 @@ def check(binary, root, environment, opencode, fixture, observed=False):
         assert prompt == expected_prompt
         assert view['scope'] == fixture['scope'] and len(text.encode()) <= 16000
         assert any(s['record']['record_id'] == fixture['required_record_id'] and s['mandatory'] for s in view['selected'])
-        assert fixture['body'] not in text and fixture['local_record_id'] not in text
+        assert fixture['body'] not in text and fixture['unrelated_record_id'] not in text
         results = [m for m in main[-1]['messages'] if m['role'] == 'tool']
         assert all(m['tool_call_id'] == 'startup-pull' for m in results)
         if case == 'allowed':

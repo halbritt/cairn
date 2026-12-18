@@ -296,6 +296,7 @@ func TestHandoffRequestStatusKeepsEventVisibilityIndependentOfHandoffReadability
 		t.Fatal(err)
 	}
 	localSource := handoffNote(t, publisher, repo, "local", "private source")
+	markLocal(t, publisher, localSource.RecordID)
 	localDest := Destination{"local", true}
 	private := publishRequest(t, publisher, localSource, localDest, EventDestination{"agent", worker.channel.Principal}, nil)
 	otherRepo := uuid.NewString()
@@ -365,6 +366,7 @@ func TestHandoffRequestStatusKeepsEventVisibilityIndependentOfHandoffReadability
 
 	// Absent, other-collection and destination-hidden handoffs refuse alike.
 	hidden := handoffNote(t, publisher, repo, "local", "Handoff: local only")
+	markLocal(t, publisher, hidden.RecordID)
 	foreignReader := testStore(t, Channel{Principal: "foreign-" + repo, Repo: otherRepo})
 	absentReq := HandoffRequestStatusRequest{Handoff: RecordVersionRef{uuid.NewString(), 1}, Items: items[:1]}
 	_, absentErr := publisher.HandoffRequestStatus(ctx, absentReq, dest)

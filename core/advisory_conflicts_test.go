@@ -154,6 +154,9 @@ func TestAdvisoryConflictCounterpartGates(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if d.Sensitivity == "local" {
+				markLocal(t, s, b.RecordID)
+			}
 			group, err := s.Dispute(ctx, DisputeRequest{uuid.NewString(), []string{a.RecordID, b.RecordID}, "PRIVATE-REASON"})
 			if err != nil {
 				t.Fatal(err)
@@ -170,6 +173,7 @@ func TestAdvisoryConflictCounterpartGates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				markLocal(t, s, c.RecordID)
 				if _, err = s.Dispute(ctx, DisputeRequest{uuid.NewString(), []string{b.RecordID, c.RecordID}, "PRIVATE-REASON"}); err != nil {
 					t.Fatal(err)
 				}
@@ -721,6 +725,9 @@ func TestAdvisoryConflictSignatureCompanionAndOmittedReplay(t *testing.T) {
 		b, err := s.Create(ctx, CreateRequest{uuid.NewString(), d})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if private {
+			markLocal(t, s, b.RecordID)
 		}
 		if _, err = s.Dispute(ctx, DisputeRequest{uuid.NewString(), []string{a.RecordID, b.RecordID}, "Synthetic disagreement"}); err != nil {
 			t.Fatal(err)

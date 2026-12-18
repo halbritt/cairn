@@ -218,13 +218,13 @@ ambiguous:
 - Reports record `seed_method` (`cli`) and an `evidence` provenance block (`source_kind: unauthenticated_client_transcript` when verified, `none` otherwise).
 
 `--stage open --seed cli` needs a recall-role practice receipt whose first three
-stages pass. It saves three records through the practice's own profiles:
+stages pass. It saves two records through the practice's own profiles.
 
 - the decision, holding a fresh random value after neutral text
-- a local-only decoy
 - a wrong-collection decoy
 
-The challenge keeps only digests, never the value. It then prints the question
+If an older challenge includes a destination decoy, reopen it with the updated
+client. The challenge keeps only digests, never the value. It then prints the question
 for a new session of the recall client: the project and a public tag only.
 
 `--stage check` reads the client's JSON answer, which must be exactly
@@ -235,7 +235,6 @@ for a new session of the recall client: the project and a public tag only.
 | Missing or group-readable token file, unready practice run, stopped API | server_responding |
 | Session that started before the challenge, prompt or other tool that carried the answer, session in another directory or without `cwd`, incoherent roles or tool blocks, pull without its search | client_seen |
 | Made-up value | exact_recall (value mismatch) |
-| Local-only decoy | exact_recall (destination) |
 | Other collection | exact_recall (collection) |
 | Record changed after open | exact_recall (invalidated) |
 

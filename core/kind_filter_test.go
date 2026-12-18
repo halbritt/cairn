@@ -33,6 +33,7 @@ func TestKindFilterFindsDirectionAndPreservesRequiredContext(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			markLocal(t, s, private.RecordID)
 			d.Kind, d.Body, d.Sensitivity = "instruction", "Keep source references.", "shareable"
 			required, err := s.Issue(ctx, IssueRequest{RequestID: uuid.NewString(), Draft: d, GrantID: grant.ID, Mandatory: true, PolicyKey: "sources", Reason: "Required context"})
 			if err != nil {
@@ -161,10 +162,11 @@ func TestKindFilterCannotHidePrivateRequiredInstruction(t *testing.T) {
 	d.Kind = "instruction"
 	d.Body = "Private required instruction"
 	d.Sensitivity = "local"
-	_, err := s.Issue(ctx, IssueRequest{RequestID: uuid.NewString(), Draft: d, GrantID: g.ID, Mandatory: true, PolicyKey: "private", Reason: "Required"})
+	issued, err := s.Issue(ctx, IssueRequest{RequestID: uuid.NewString(), Draft: d, GrantID: g.ID, Mandatory: true, PolicyKey: "private", Reason: "Required"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, s, issued.RecordID)
 	req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{d.Scope.Repo, "task", "run"}, Purpose: "context", AvailableTokens: 32000}
 	_ = json.Unmarshal([]byte(`{"kinds":["preference"]}`), &req)
 	_, err = s.Index(ctx, req, Destination{"hosted", false})

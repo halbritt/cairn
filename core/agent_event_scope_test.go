@@ -39,6 +39,7 @@ func TestTaskScopedAssignmentDeliveryAndSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, publisher, private.RecordID)
 	_, err = recipient.History(ctx, RecordHistoryRequest{RecordID: private.RecordID, Version: 1}, hosted)
 	requireCode(t, err, "NOT_FOUND")
 	publication := PublishEventRequest{RequestID: publicationID, Repo: repo, Kind: "request", Ref: RecordVersionRef{source.RecordID, source.Version}, Destination: EventDestination{"agent", recipient.channel.Principal}}

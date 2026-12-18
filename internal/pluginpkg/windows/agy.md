@@ -23,6 +23,6 @@ Copy-Item -Recurse .\plugins\cairn-antigravity-windows $dst
 
 To update an existing installation, pull the latest checkout and repeat the installation steps for your client.
 
-Open a fresh Antigravity conversation (or restart Antigravity Desktop if the plugin does not appear immediately under **Plugins > Installed**). Ask Antigravity to call `cairn_client_info` and check that `api.state` is `available`. Search for a known shareable note, then pull the matching result and check its body.
+Open a fresh Antigravity conversation (or restart Antigravity Desktop if the plugin does not appear immediately under **Plugins > Installed**). Ask Antigravity to call `cairn_client_info` and check that `api.state` is `available`. Search for a known note, then pull the matching result and check its body.
 
 To disable or uninstall this plugin, use **Plugins > Installed > Cairn for Windows** in Antigravity Desktop, run `agy plugin disable cairn-windows` or `agy plugin uninstall cairn-windows`, or remove `%USERPROFILE%\.gemini\config\plugins\cairn-windows`.

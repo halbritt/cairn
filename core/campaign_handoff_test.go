@@ -129,7 +129,7 @@ func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplic
 		RequestID: ho1ReqID, Repo: f.repo, Campaign: "alpha", OnlyIfThresholdReached: true,
 		NewSession: &NewCoordinatorSessionSpec{Binding: "coord-slot", NativeSessionID: "sess-2"},
 		Note:       "Handing off after 2 compactions",
-		Shareable:  true,
+		Shareable:  false, // Legacy callers may omit this on a hosted profile.
 	}
 	ho1, err := root1View.HandoffCampaignCoordinator(ctx, ho1Req, f.dest)
 	if err != nil || !ho1.Performed || ho1.ToSession == nil || ho1.Handoff == nil || ho1.TransferredDeliveries != 1 || ho1.TransferredSubscriptions != 1 {
@@ -331,39 +331,39 @@ func TestCoordinatorHandoffBusyGuardAuthorizationAndSensitivityIsolation(t *test
 		t.Fatal(err)
 	}
 
-	// Un-shareable handoff note on a shareable campaign is refused even from local destination.
 	localDst := Destination{Name: "local", AllowLocal: true}
-	_, err = rootView.HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
-		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "guards",
-		NewSession: &NewCoordinatorSessionSpec{Binding: "guard-root", NativeSessionID: "note-check"},
-		Note:       "Un-shareable note on shareable campaign", Shareable: false,
-	}, localDst)
-	requireCode(t, err, "DESTINATION_PROHIBITED")
 
-	// Shareable event cannot address a local campaign's role inbox.
+	// A campaign set with the legacy local flag is stored shareable
+	// (CAIRN-1152), so a shareable event may address its role inbox.
 	localRoot := f.register(nativeAgent{Binding: "local-root", Dest: &localDst})
 	localRootView, err := f.receiver.ForAgentSession(sessionRef(localRoot), localDst)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := localRootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
+	if campaign, err := localRootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "privcamp", RootAgent: localRoot.Inbox, Sensitivity: "local",
-	}, localDst); err != nil {
-		t.Fatal(err)
+	}, localDst); err != nil || campaign.Sensitivity != "shareable" {
+		t.Fatalf("legacy local flag: %+v %v", campaign, err)
 	}
-	_, err = localRootView.CampaignSend(ctx, CampaignSendRequest{
-		Repo: f.repo, Campaign: "privcamp", OpKey: "leak-attempt", Body: "Shareable msg to local role", Shareable: true,
+	sent, err := localRootView.CampaignSend(ctx, CampaignSendRequest{
+		Repo: f.repo, Campaign: "privcamp", OpKey: "formerly-refused", Body: "Shareable msg to a legacy-flag role", Shareable: true,
 		Publication: PublishEventRequest{Kind: "notice", Action: "review", Destination: EventDestination{Type: "agent", Name: "role/privcamp/root"}},
 	}, localDst)
-	requireCode(t, err, "DESTINATION_PROHIBITED")
+	if err != nil || sent.Event.EventID == "" {
+		t.Fatalf("shareable send to a legacy-flag campaign role: %+v %v", sent, err)
+	}
 
 	// Pending local-sensitivity inbox delivery blocks handoff to a hosted successor session!
-	if _, err := leadView.CampaignSend(ctx, CampaignSendRequest{
+	pending, err := leadView.CampaignSend(ctx, CampaignSendRequest{
 		Repo: f.repo, Campaign: "guards", OpKey: "local-pending-msg", Body: "Local secret message", Shareable: false,
 		Publication: PublishEventRequest{Kind: "notice", Action: "review", Destination: EventDestination{Type: "agent", Name: "role/guards/root"}},
-	}, localDst); err != nil {
+	}, localDst)
+	if err != nil {
 		t.Fatal(err)
 	}
+	// The send is stored shareable (CAIRN-1152); start from a pending event
+	// that an older binary stored local.
+	markLocalEvent(t, leadView, pending.Event)
 	_, err = rootView.HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "guards",
 		NewSession: &NewCoordinatorSessionSpec{Binding: "guard-root", NativeSessionID: "hosted-succ"},

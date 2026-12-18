@@ -35,13 +35,13 @@ def check(binary, root, environment):
     second = client('hosted-agent.token', remember, body + 'A separate note from the second writer.\n')
     assert second['record_id'] != saved['record_id'] and second['observed_writer'] == 'agent:hosted-capture'
     assert second['class'] == 'A' and second['witness'] == 'testimony'
-    local = client('agent.token', ['remember', '--repo', 'fixture:socket', query + ' local-only note'])
+    local = client('agent.token', ['remember', '--repo', 'fixture:socket', query + ' unflagged note'])
     assert local['sensitivity'] == 'local'
     client('agent.token', ['remember', '--repo', 'fixture:other', 'outside profile'], expected='AUTHORITY_DENIED')
     client('agent.token', ['remember', '--repo', 'fixture:socket', '--kind', 'instruction', 'not authorized'], expected='INVALID_REQUEST')
     view = client('hosted-agent.token', ['search', '--repo', 'fixture:socket', '--task', 'later-task', '--run', 'later-run', query])
     assert view['destination'] == dict(name='hosted', allow_local=False)
-    assert {entry['record_id'] for entry in view['index']} == {saved['record_id'], second['record_id']}
+    assert {entry['record_id'] for entry in view['index']} == {saved['record_id'], second['record_id'], local['record_id']}
     entry = next(entry for entry in view['index'] if entry['record_id'] == saved['record_id'])
     result = subprocess.run(shlex.split(entry['pull_command']), env=client_env, capture_output=True, text=True, timeout=15, check=True)
     pulled = json.loads(result.stdout)['data']['selection']['record']
@@ -64,7 +64,8 @@ def check(binary, root, environment):
     earlier = client('hosted-agent.token', ['history'], json.dumps(dict(record_id=saved['record_id'], version=1)))
     assert earlier['versions'][0]['body'] == body
     assert earlier['versions'][0]['observed_writer'] == saved['observed_writer']
-    client('hosted-agent.token', ['history'], json.dumps(dict(record_id=local['record_id'])), expected='NOT_FOUND')
+    unflagged = client('hosted-agent.token', ['history'], json.dumps(dict(record_id=local['record_id'], version=1)))
+    assert unflagged['versions'][0]['body'] == local['body']
     print('Authenticated CLI inspects retained note versions and exact prior guidance without database access')
     assert updated['observed_writer'] == 'agent:hosted-capture'
     for field in ('kind', 'scope', 'sensitivity', 'claim_type'):
@@ -77,4 +78,4 @@ def check(binary, root, environment):
     assert operator['body'] == 'Operator multiline\ntext stays intact.\n'
     assert operator['sensitivity'] == 'local' and operator['observed_writer'].startswith('local-uid:')
     check_cli(binary, environment, client)
-    print('Authenticated remember preserves text, A testimony and retry identity; a second hosted agent retrieves only shareable notes without HOME or database access')
+    print('Authenticated remember preserves text, A testimony and retry identity; a second hosted agent retrieves flagged and unflagged notes without HOME or database access')

@@ -214,7 +214,7 @@ def check_store(invoke, binary, environment, settings_path, settings):
 
     notes = [create(f'predecessor {i}: 日本語 "quoted" \\ source\n' + 'correct scope and pins. ' * 8)
              for i in range(3)]
-    private = create('local only', sensitivity='local')
+    notes.append(create('legacy local value', sensitivity='local'))
     foreign = create('other task', scope=dict(scope, task_id='unrelated'))
     try:
         settings_path.write_text(json.dumps(fixed))
@@ -228,7 +228,7 @@ def check_store(invoke, binary, environment, settings_path, settings):
             assert result['bytes_remaining'] >= 3000 and result['index']
             ids = {entry['record_id'] for entry in result['index']}
             assert ids <= {note['record_id'] for note in notes}
-            assert not {private['record_id'], foreign['record_id']} & ids
+            assert foreign['record_id'] not in ids
             size = len(json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode())
             assert size <= 6000 and size + result['bytes_remaining'] <= 9000
             entry = result['index'][0]
@@ -254,7 +254,7 @@ def check_store(invoke, binary, environment, settings_path, settings):
         after = operator(binary, environment, 'list', record_id=settings['repo'])
         assert len(after['records']) == len(before['records']), 'preparation wrote a note'
         assert invoke('prepare_note', dict(query='absent' + uuid.uuid4().hex))['preparation']['note_saved'] is False
-        print('Native real API: sealed reserve, checked pull, exact retries/spent balances, scope/privacy and stale handles passed; preparation writes no note')
+        print('Native real API: sealed reserve, checked pull, exact retries/spent balances, task scope and stale handles passed; preparation writes no note')
         # A task-requested handoff can exceed the default search and legacy pull
         # allowances while retaining native response and remaining-byte checks.
         body = 'wholehandoff' + uuid.uuid4().hex + ' 日本語 "quoted" \\path\n'

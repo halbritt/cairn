@@ -169,6 +169,7 @@ func TestClosureAdversarialHostedVisibilityAndCachedClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, a, private.RecordID)
 	request := publishFixture(t, a, b, private, local)
 	if _, err = op.ReconcileClosureReservations(ctx, ClosureReconcileRequest{RequestID: uuid.NewString(), Repo: source.Scope.Repo}); err != nil {
 		t.Fatal(err)

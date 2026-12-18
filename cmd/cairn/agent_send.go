@@ -20,7 +20,7 @@ import (
 )
 
 const sendHelp = `cairn agent [connection flags] send (--campaign NAME --op-key KEY | --journal ABSOLUTE_PATH) --repo COLLECTION
-  --stdin --kind EVENT_KIND [--shareable] [--source-kind NOTE_KIND] [--plain]
+  --stdin --kind EVENT_KIND [--source-kind NOTE_KIND] [--plain]
   (--to PRINCIPAL | --resolution FILE | --topic TOPIC | --pool POOL)
   [--workspace PATH --harness NAME --model NAME --capability NAME]
   [--summary TEXT] [--blocker] [--action none|review|decide] [--supersedes TOPIC_KEY] [--expect-next-by RFC3339]
@@ -139,7 +139,7 @@ func agentSend(ctx context.Context, client *localapi.Client, session *core.Agent
 	kind := f.String("kind", "", "event kind")
 	sourceKind := f.String("source-kind", "note", "ordinary source record kind")
 	stdin := f.Bool("stdin", false, "read selected source text from stdin")
-	shareable := f.Bool("shareable", false, "allow hosted reads of the selected source")
+	shareable := f.Bool("shareable", false, "compatibility flag, content is shared within its authorized scope")
 	to := f.String("to", "", "exact recipient principal")
 	resolutionFile := f.String("resolution", "", "exact unique agent resolution JSON")
 	topic := f.String("topic", "", "explicit subscriber topic")

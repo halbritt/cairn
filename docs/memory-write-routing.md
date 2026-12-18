@@ -93,21 +93,12 @@ Every ordinary edit path and `supersede` refuse a managed document with
 `FORGET_REQUIRED`. The documentarian changes it through its editorial update. A worker submits a proposal that names the
 version it read as the target.
 
-## Sensitivity
+## Campaign visibility
 
-A proposal takes the sensitivity of its campaign, and the documentarian reads
-material of that sensitivity. A worker's `local` note is therefore not routed
-into a `shareable` campaign: it would be disclosed, or it would wait for an
-editor that cannot read it. The write is refused with
-`DESTINATION_PROHIBITED`. Save the note as shareable to propose it, or keep it
-at task scope. The same refusal applies to an edit of a `local` record.
-
-In the MCP tools, `cairn_remember` saves a local note unless `shareable` is
-true. A worker in a shareable campaign sets `shareable` for repository-wide
-guidance.
-
-Lifecycle capture continues after this refusal: it saves the workstream
-checkpoint and then reports the refused note.
+A proposal reaches the campaign's documentarian regardless of the writer's
+old note label. Only submit material suitable for hosted clients. Members
+can continue an existing workstream checkpoint across the upgrade. The
+normal writer, campaign membership and revision checks still apply.
 
 ## Name the writer
 
@@ -207,8 +198,7 @@ The `workstream-checkpoint` operation saves a checkpoint:
   "request_id": "NEW_REQUEST_UUID",
   "repo": "/path/to/repo",
   "body": "Handoff: cairn / quota reporting\n\nNext: run the browser check.",
-  "previous": {"record_id": "CHECKPOINT_UUID", "version": 4},
-  "sensitivity": "shareable"
+  "previous": {"record_id": "CHECKPOINT_UUID", "version": 4}
 }
 ```
 
@@ -233,7 +223,7 @@ The clients use the operation as follows:
 | --- | --- |
 | Lifecycle capture | `workstream-checkpoint` for the workstream of a named conversation. |
 | MCP `cairn_remember` | `workstream-checkpoint` when a named conversation saves a repository-wide note that starts with `Handoff: `. |
-| MCP `cairn_edit` and the ordinary edit operations | An edit of the body of a registered checkpoint is applied when the record is a checkpoint before and after and its title is unchanged. An edit that changes the title is refused with `AUTHORITY_DENIED`, for every caller: only the checkpoint operation renames a workstream. An edit that turns the checkpoint into other text, or changes its kind, is a change to guidance and is routed. A local checkpoint is `NOT_FOUND` to every ordinary edit from a destination that cannot read local material. |
+| MCP `cairn_edit` and the ordinary edit operations | An edit of the body of a registered checkpoint is applied when the record is a checkpoint before and after and its title is unchanged. An edit that changes the title is refused with `AUTHORITY_DENIED`, for every caller: only the checkpoint operation renames a workstream. An edit that turns the checkpoint into other text, or changes its kind, is a change to guidance and is routed. |
 
 A client uses the operation only when the server declares it. The `version`
 operation returns `write_capabilities`, schema `cairn.write-capabilities/1`,
@@ -250,12 +240,6 @@ A refusal of the operation is final and is not retried as an ordinary write.
 On a database without the registry the operation answers `SCHEMA_MISMATCH`;
 apply the migrations.
 
-A member of a local campaign with a documentarian keeps a local checkpoint. A
-new checkpoint is saved as local. A shareable checkpoint is not rewritten with
-material from that campaign, and a hosted destination cannot keep the
-checkpoint: both are `DESTINATION_PROHIBITED`. A destination that cannot read
-local material does not learn that a local checkpoint exists.
-
 ## Limits
 
 - The checkpoint operation accepts any text below the title. Text that a
@@ -270,5 +254,3 @@ local material does not learn that a local checkpoint exists.
   narrower applicability. The coordinator or the documentarian corrects such
   a record.
 - A write that names no writer is not routed.
-- A member of a local campaign cannot continue a shareable checkpoint that
-  existed before. It starts a local record for the workstream.

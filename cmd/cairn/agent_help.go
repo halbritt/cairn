@@ -216,7 +216,7 @@ var agentJSONHelp = map[string]agentJSONHelpSpec{
 		Example: `{"request_id":"NEW_UUID","record_id":"RECORD_UUID","expected_version":1,"repo":"REPOSITORY","sections":{"Summary":"Updated summary text"}}`,
 	},
 	"edit": {
-		Detail:  "Replace a complete draft of an active ordinary note. Unlike the native\ncairn_edit tool, this API operation requires draft; a top-level body is not\naccepted. Use revise, append, replace or set-sections for text-only changes. Start from the\ncurrent draft and preserve its kind, scope, pins, entities and other metadata\nintentionally. Scope and sensitivity changes require separate authority.\n",
+		Detail:  "Replace a complete draft of an active ordinary note. Unlike the native\ncairn_edit tool, this API operation requires draft; a top-level body is not\naccepted. Use revise, append, replace or set-sections for text-only changes. Start from the\ncurrent draft and preserve its kind, scope, pins, entities and other metadata\nintentionally. Scope changes require separate authority. The legacy sensitivity field is ignored.\n",
 		Example: `{"request_id":"NEW_UUID","record_id":"RECORD_UUID","expected_version":1,"draft":{"kind":"note","body":"Corrected note text","scope":{"repo":"REPOSITORY","task_id":"*","run_id":"*"},"claim_type":"self","sensitivity":"shareable"}}`,
 	},
 	"cite": {
@@ -461,7 +461,7 @@ func evidenceOperationHelp() (commandHelp, error) {
 	if !ok {
 		return "", invalid("evidence operation is not registered")
 	}
-	text := "Usage: cairn agent [--token-file FILE] [--socket PATH] evidence --file PATH --source LABEL [--repo REPO] [--shareable] [--request-id UUID]\n" +
+	text := "Usage: cairn agent [--token-file FILE] [--socket PATH] evidence --file PATH --source LABEL [--repo REPO] [--request-id UUID]\n" +
 		"       cairn agent [--token-file FILE] [--socket PATH] evidence < request.json\n\n" +
 		"The file form captures one regular file as supporting evidence and builds the\n" +
 		"JSON request for you. The stdin form sends the request below as is.\n\n"

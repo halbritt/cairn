@@ -191,8 +191,8 @@ accounting and retry semantics.
   token's configured profile fixes the principal, collection, role (`agent` or
   `observer`) and destination (`local` or `hosted`). No request field changes
   them.
-  - A hosted destination never returns local-only records; `get` answers
-    `NOT_FOUND`.
+  - Both destinations can read eligible records in authorized collections.
+    Legacy `sensitivity` values no longer restrict delivery.
   - Operations marked `x-cairn-requires-local-destination` refuse hosted
     profiles with 403.
 - **Remote profiles.** A profile marked remote may call only operations whose

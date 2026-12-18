@@ -446,9 +446,6 @@ func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest,
 	if req.Sensitivity != "" && req.Sensitivity != "shareable" && req.Sensitivity != "local" {
 		return empty, failure("INVALID_REQUEST", "sensitivity must be shareable or local")
 	}
-	if req.Sensitivity == "local" && !dest.AllowLocal {
-		return empty, failure("DESTINATION_PROHIBITED", "hosted destination cannot write local team campaign")
-	}
 	if req.ExpectedRevision < 0 {
 		return empty, failure("INVALID_REQUEST", "expected_revision must be nonnegative")
 	}
@@ -530,10 +527,8 @@ func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest,
 			if policy == "" {
 				policy = "warn"
 			}
-			sens := req.Sensitivity
-			if sens == "" {
-				sens = "shareable"
-			}
+			// Preserve the wire value in the request digest for old retries.
+			const sens = "shareable"
 			active := true
 			if req.Active != nil {
 				active = *req.Active
@@ -561,17 +556,11 @@ func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest,
 		if req.ExpectedRevision > 0 && req.ExpectedRevision != curRev {
 			return empty, failure("VERSION_CONFLICT", "team campaign revision changed")
 		}
-		if curSens == "local" && req.Sensitivity == "shareable" {
-			return empty, failure("DESTINATION_PROHIBITED", "cannot downgrade local team campaign sensitivity to shareable")
-		}
 		policy := curPolicy
 		if req.OutOfChainPolicy != "" {
 			policy = req.OutOfChainPolicy
 		}
-		sens := curSens
-		if req.Sensitivity != "" {
-			sens = req.Sensitivity
-		}
+		const sens = "shareable"
 		maxAge := curMaxAge
 		if req.MaxCoordinatorAgeSeconds != nil {
 			maxAge = maxAgePtr
@@ -609,18 +598,6 @@ func (s *Store) SetTeamCampaign(ctx context.Context, req SetTeamCampaignRequest,
 				if err = s.retireSpecialRoleTx(ctx, tx, spec, req.Repo, req.Campaign, curRoot, 0); err != nil {
 					return empty, err
 				}
-			}
-		}
-		if active && sens == "local" && curSens != sens {
-			var incompatible bool
-			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.campaign_role_binding b LEFT JOIN cairn.agent_session a
-                ON a.repo=b.repo AND 'agent/'||a.agent_id::text=b.holder_principal AND a.execution_id=b.holder_execution_id
-                WHERE b.repo=$1 AND b.campaign=$2 AND b.role_name IN ('documentarian','dispatch') AND b.binding_active
-                AND a.visibility IS DISTINCT FROM 'local')`, req.Repo, req.Campaign).Scan(&incompatible); err != nil {
-				return empty, err
-			}
-			if incompatible {
-				return empty, failure("DESTINATION_PROHIBITED", "unenroll hosted special-role holders before making the campaign local")
 			}
 		}
 		if _, err = tx.Exec(ctx, `UPDATE cairn.agent_team_campaign SET out_of_chain_policy=$3, sensitivity=$4, max_coordinator_age_seconds=$5, max_coordinator_compactions=$6, active=$7, description=NULLIF($8,''), revision=revision+1, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2`, req.Repo, req.Campaign, policy, sens, maxAge, maxComp, active, description); err != nil {

@@ -23,13 +23,13 @@ def check(binary, root, env, call, grant):
         document = call(['evidence', saved['evidence_id']], {})
         assert base64.b64decode(document['body_base64']) == selected_bytes
         assert document['source'] == 'chosen file source'
-        assert document['sensitivity'] == ('shareable' if sharing else 'local')
+        assert document['sensitivity'] == 'shareable'
         assert str(selected_file) not in json.dumps(document)
         selected_file.write_bytes(b'changed selected file')
         changed = subprocess.run([binary, *command], env=file_env, stdin=subprocess.DEVNULL,
                                  capture_output=True, text=True, timeout=10)
         assert changed.returncode != 0 and json.loads(changed.stdout)['status'] == 'IDEMPOTENCY_CONFLICT'
-    print('Selected file capture preserves exact 1 MiB bytes, labels, sharing and retries through both CLIs; changed files refuse')
+    print('Selected file capture preserves exact 1 MiB bytes, labels and retries with either spelling of the sharing option through both CLIs; changed files refuse')
     body = bytes(range(256)) * 4
     request = dict(request_id=str(uuid.uuid4()), repo='fixture:socket',
                    body_base64=base64.b64encode(body).decode('ascii'),

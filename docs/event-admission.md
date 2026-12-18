@@ -208,8 +208,8 @@ database on the test cluster. It sends direct and topic traffic, queues a pool
 request, schedules a future occurrence, and queues a quiet notice using a real
 registered native owner capability. It verifies each reservoir, committed retry
 identity, recipient privacy, bounded fanout pages and overload forecasts without
-model calls. Other admission tests cover revision races, finite bounds, local
-sensitivity, stopped versus expired presence, and observe-mode publication past
+model calls. Other admission tests cover revision races, finite bounds,
+stopped versus expired presence, and observe-mode publication past
 the proposed cap.
 
 ```sh

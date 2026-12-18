@@ -90,6 +90,7 @@ func TestIndexRefsResolveExactVersionsAndReportEveryRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, op, localRecord.RecordID)
 	hosted, err := op.IndexRefs(ctx, CompileRequest{
 		RequestID: uuid.NewString(), Mode: "index", Purpose: "context",
 		Scope: Scope{repo, "task", "run"}, AvailableTokens: 24000,

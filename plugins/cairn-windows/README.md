@@ -15,4 +15,4 @@ claude plugin install cairn-windows@cairn --scope user
 
 To update an existing installation, refresh the checkout if you installed locally, then run `claude plugin marketplace update cairn` and `claude plugin update cairn-windows@cairn --scope user`.
 
-In a fresh Claude Code session, open `/mcp` to check `plugin:cairn-windows:cairn`. Use `/cairn-windows:cairn` to find and read a known shareable note. To disable the plugin, run `claude plugin disable cairn-windows@cairn --scope user`.
+In a fresh Claude Code session, open `/mcp` to check `plugin:cairn-windows:cairn`. Use `/cairn-windows:cairn` to find and read a known note. To disable the plugin, run `claude plugin disable cairn-windows@cairn --scope user`.

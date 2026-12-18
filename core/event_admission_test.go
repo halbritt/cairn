@@ -169,6 +169,7 @@ func TestEventPressureScopedAndFanoutSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, a, record.RecordID)
 	_, err = a.PublishEvent(ctx, PublishEventRequest{RequestID: uuid.NewString(), Kind: "notice", Action: "review", Ref: RecordVersionRef{record.RecordID, 1}, Destination: EventDestination{Type: "agent", Name: b.channel.Principal}}, Destination{Name: "local", AllowLocal: true})
 	if err != nil {
 		t.Fatal(err)

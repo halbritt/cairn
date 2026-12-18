@@ -293,6 +293,9 @@ func TestFailureSignaturePreservesEligibilityAndSemanticFallback(t *testing.T) {
 			d.Pins = &Applicability{TaskPhase: "review", Revision: strings.Repeat("a", 40)}
 		}
 		p, n := signatureLesson(t, s, d)
+		if sensitivity == "local" {
+			markLocal(t, s, n.RecordID)
+		}
 		_, err := s.ReviewProposal(ctx, ReviewProposalRequest{RequestID: uuid.NewString(), ProposalID: p.ID, ExpectedVersion: p.Version, Disposition: "converted", ResultRecord: n.RecordID, SignatureShareable: true, Reason: "Fixture association"})
 		if err != nil {
 			t.Fatal(err)

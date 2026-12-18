@@ -226,7 +226,7 @@ Prompt Claude Code (keeping the deliberate `+02:00` bug in Round 1):
 > and `test_orchard_export.py` asserting UTC `Z` output, leaving a deliberate
 > `+02:00` offset bug in `orchard_export.py`. Commit cleanly, run
 > `git push origin HEAD:refs/heads/impl/utc-export`, and send a `cairn_send`
-> request (`kind: "request"`, `shareable: true`, `to: "agent/<REVIEW_AGENT>"`,
+> request (`kind: "request"`, `to: "agent/<REVIEW_AGENT>"`,
 > passing your manual `agent_id` and `execution_id`) with the exact
 > `git rev-parse HEAD` SHA, `$REVIEW_WT`, and
 > `python3 -B -m unittest discover -v -s . -p 'test_*.py'` command. Keep your

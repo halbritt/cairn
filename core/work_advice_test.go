@@ -352,6 +352,7 @@ func TestWorkAdviceExecuteJob_LifecycleAndEligibility(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create private note failed: %v", err)
 	}
+	markLocal(t, operatorStore, privateRec.RecordID)
 	privateUUID, _ := uuid.Parse(privateRec.RecordID)
 
 	spec := AdviceInputSpec{
@@ -673,6 +674,7 @@ func TestWorkAdviceGenerateLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create private note failed: %v", err)
 	}
+	markLocal(t, operatorStore, privRec.RecordID)
 	privUUID, _ := uuid.Parse(privRec.RecordID)
 
 	ineligibleSpec := AdviceInputSpec{

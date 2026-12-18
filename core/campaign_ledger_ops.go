@@ -545,22 +545,22 @@ func (s *Store) CampaignSend(ctx context.Context, req CampaignSendRequest, dest 
 	if len(req.Body) > MaxEventSummaryBytes && req.Publication.Summary == "" {
 		return empty, failure("INVALID_REQUEST", "summary (1-280 single-line UTF-8 bytes) is required when body exceeds 280 bytes")
 	}
-	if !req.Shareable && !dest.AllowLocal {
-		return empty, failure("DESTINATION_PROHIBITED", "hosted destination requires shareable: true")
-	}
 	srcKind := req.SourceKind
 	if srcKind == "" {
 		srcKind = "note"
 	}
-	opSens := "local"
+	// Keep the old create digest on replay. The journal follows the stored
+	// source, even when a caller omits the old shareable flag.
+	const opSens = "shareable"
+	wireSens := "local"
 	if req.Shareable {
-		opSens = "shareable"
+		wireSens = "shareable"
 	}
 	checkDraft := Draft{
 		Body:        req.Body,
 		Kind:        srcKind,
 		ClaimType:   "self",
-		Sensitivity: opSens,
+		Sensitivity: wireSens,
 		Scope:       Scope{Repo: repo, TaskID: "coordination/11111111-1111-4111-8111-111111111111", RunID: "*"},
 	}
 	if err := checkDraft.validate(); err != nil {
@@ -607,7 +607,7 @@ func (s *Store) CampaignSend(ctx context.Context, req CampaignSendRequest, dest 
 				Body:        req.Body,
 				Kind:        srcKind,
 				ClaimType:   "self",
-				Sensitivity: opSens,
+				Sensitivity: wireSens,
 				Scope:       Scope{Repo: repo, TaskID: "coordination/" + j.actionRequestID, RunID: "*"},
 			},
 		})
@@ -757,9 +757,6 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 	if err := ValidateEventSummary(req.Summary); err != nil {
 		return empty, err
 	}
-	if !req.Shareable && !dest.AllowLocal {
-		return empty, failure("DESTINATION_PROHIBITED", "hosted destination requires shareable: true")
-	}
 	if req.ReplyTo != "" && !validWorkstreamPrincipal(req.ReplyTo) {
 		return empty, failure("INVALID_REQUEST", "invalid reply_to principal")
 	}
@@ -790,10 +787,7 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 	if err != nil {
 		return empty, err
 	}
-	opSens := sens
-	if delivSens == "local" {
-		opSens = "local"
-	}
+	opSens := delivSens
 	bodySum := sha256.Sum256([]byte(req.Body))
 	intentHash, err := hashCampaignIntent(struct {
 		Op             string `json:"op"`

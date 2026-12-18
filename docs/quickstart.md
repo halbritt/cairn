@@ -158,8 +158,8 @@ private Unix socket.
 
 ## Create an agent profile
 
-The sample profile uses a hosted destination, which can retrieve the shareable
-note below. The token stays in its owner-only file.
+The sample profile uses a hosted destination. It can retrieve eligible notes
+in the configured collection. The token stays in its owner-only file.
 
 ```sh
 cairn profile create --name example --repo "$PWD" --destination hosted
@@ -191,7 +191,7 @@ Run the following write and search against the disposable store.
 
 ```sh
 cairn agent --profile example remember \
-  --repo "$PWD" --kind procedure --shareable \
+  --repo "$PWD" --kind procedure \
   'Cairn quickstart sample: run database tests against disposable clusters.'
 
 cairn agent --profile example search \
@@ -203,7 +203,7 @@ The write returns a record ID and version. In the search result, find the
 matching preview and run its `pull_command`. Check that the returned record ID
 and version match the write and that the full body contains the sample sentence.
 The note uses repository scope, so other tasks in this collection can find it.
-The `--shareable` flag makes it eligible for a hosted client.
+Save only material suitable for hosted clients.
 
 If a write response is lost, retry with the same explicit `--request-id` and
 arguments, if you supplied one originally. Otherwise search for the note

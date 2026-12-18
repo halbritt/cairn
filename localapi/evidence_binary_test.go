@@ -80,8 +80,8 @@ func TestAuthenticatedBinaryEvidenceBoundsAndRepresentation(t *testing.T) {
 	}
 	defer store.Close()
 	stored, err := store.ReadEvidence(ctx, got.ID)
-	if err != nil || stored.BodyBase64 != request["body_base64"] || stored.Sensitivity != "local" {
-		t.Fatalf("limit or local default changed: %v", err)
+	if err != nil || stored.BodyBase64 != request["body_base64"] || stored.Sensitivity != "shareable" {
+		t.Fatalf("limit changed, or evidence stored local (CAIRN-1152): %v", err)
 	}
 	request["request_id"], request["repo"] = uuid.NewString(), uuid.NewString()
 	if err := client.Call(ctx, "evidence", request, &got); core.Code(err) != "AUTHORITY_DENIED" {

@@ -18,7 +18,7 @@ import (
 const statusHelp = `Cairn workstream status board (authenticated API or --operator; wakes no one)
 
 Subcommands:
-  cairn status set --stream NAME --state active|waiting|blocked|done [--current TEXT] [--last-landed TEXT] [--next-checkpoint RFC3339] [--blocker TEXT] [--decision-needed TEXT] [--detail TEXT] [--owner PRINCIPAL] [--expected-revision N] [--local | --shareable] [--request-id UUID]
+  cairn status set --stream NAME --state active|waiting|blocked|done [--current TEXT] [--last-landed TEXT] [--next-checkpoint RFC3339] [--blocker TEXT] [--decision-needed TEXT] [--detail TEXT] [--owner PRINCIPAL] [--expected-revision N] [--request-id UUID]
   cairn status get [--stream NAME] [--state active|waiting|blocked|done] [--after STREAM] [--limit N] [--format json|markdown]
   cairn status history --stream NAME [--before-revision N] [--limit N]
   cairn status authorize --stream NAME [--writer PRINCIPAL] [--revoke] [--transfer-owner PRINCIPAL] [--request-id UUID]
@@ -108,8 +108,8 @@ func statusCommand(ctx context.Context, args []string, input io.Reader, client *
 	detail := f.String("detail", "", "paths to receipts or notes (<= 1024 bytes)")
 	owner := f.String("owner", "", "initial or transferred owner principal")
 	expectedRev := f.Int64("expected-revision", 0, "expected current revision for optimistic concurrency")
-	localOnly := f.Bool("local", false, "set sensitivity to local")
-	shareableFlag := f.Bool("shareable", false, "explicitly set sensitivity to shareable")
+	localOnly := f.Bool("local", false, "compatibility flag, content is shared within its authorized scope")
+	shareableFlag := f.Bool("shareable", false, "compatibility flag, content is shared within its authorized scope")
 	after := f.String("after", "", "exclusive stream cursor for pagination")
 	beforeRev := f.Int64("before-revision", 0, "exclusive revision cursor for history")
 	limit := f.Int("limit", 0, "page size")

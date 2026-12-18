@@ -475,6 +475,7 @@ func TestSuccessorSensitivityCrossCollectionAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, f.senderProfile, localRec.RecordID)
 	localDest := Destination{Name: "local", AllowLocal: true}
 	localEvent, err := f.senderView.PublishEvent(ctx, PublishEventRequest{
 		RequestID:   uuid.NewString(),

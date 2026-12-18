@@ -54,8 +54,7 @@ caller's transaction:
    predecessor resumes registration (new `execution_id`) or refreshes live
    presence, successor access under the grant ceases immediately without
    deleting retained grant history.
-6. The event and source satisfy the caller's read/publication `Destination`
-   (`sensitivity = 'shareable'` or `AllowLocal`).
+6. The caller must be eligible to read the source and publish in the collection.
 
 An operator can revoke a grant early with `cairn session-successor-revoke`
 (`grant_id`, `request_id`, `reason`). Revocation stamps `revoked_at`,
@@ -70,8 +69,7 @@ For an authorized successor session, `readEvent` and `AgentEventStatus`
 (`event-status` / `event-inspect`) can read the selected predecessor event:
 
 - If `agent/<predecessor_agent_id>` was the event publisher, the successor sees
-  the event and its deliveries under the same destination sensitivity rules as
-  the predecessor.
+  event and its deliveries under the predecessor's existing access rules.
 - If `agent/<predecessor_agent_id>` was a delivery consumer, the successor sees
   the event and the predecessor's delivery row (plus any delivery addressed to
   the successor itself), with lease tokens omitted.
@@ -83,8 +81,7 @@ authorized predecessor event:
 
 - The new event is published by `agent/<successor_agent_id>` (never impersonating
   `agent/<predecessor_agent_id>`), links `causation_id` to the predecessor event,
-  and enforces normal collection and local/shareable causal-parent disclosure
-  checks.
+  and enforces the normal collection and causal-parent checks.
 
 ## Response-group preservation
 

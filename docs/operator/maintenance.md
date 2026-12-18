@@ -7,6 +7,10 @@ and keeps ordinary consumers fenced until explicit admission.
 
 ## Upgrade the schema
 
+Before crossing schema 120, review [the change to local-only notes](retire-local-label.md).
+The upgrade makes previously local records available to eligible hosted clients.
+Check for unresolved deliveries and duplicate documentarian keys first.
+
 Back up the store and stop every running API, scheduler, wake supervisor,
 dispatch, and consumer process before a planned migration. Build the matching
 Cairn executable, configure its intended database, and run:

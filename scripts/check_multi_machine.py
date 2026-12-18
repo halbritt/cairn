@@ -358,8 +358,8 @@ def check(binary, directory):
     b = Host(binary, b_dir, api_socket(b_dir), b_token)
     observer = Host(binary, a_dir, api_socket(a_dir), observer_token, "observer.token")
     central = Host(binary, root, api_socket(root), central_token, "central.token")
-    # Remote identities are hosted-only; a local identity supplies an actual
-    # private pull receipt for the cross-machine refusal checks.
+    # Remote identities are hosted-only; a local identity gets its own
+    # receipt. Other readers can see the note but cannot use that receipt.
     private_reader = Host(binary, a_dir, api_socket(root), private_token, "private.token")
     try:
         a.call("version")
@@ -376,14 +376,14 @@ def check(binary, directory):
         search = b.call("search", "--repo", repo, "--task", "trial", "--run", uid(),
                         "Cross machine")
         ids = {item["record_id"] for item in search["index"]}
-        assert shareable["record_id"] in ids and private["record_id"] not in ids
+        assert shareable["record_id"] in ids and private["record_id"] in ids
         own_private = private_reader.call("search", "--repo", repo, "--task", "trial", "--run", uid(),
                                           '"' + private_body + '"')
         private_entry = next(item for item in own_private["index"]
                              if item["record_id"] == private["record_id"])
         assert private_reader.call("pull", body=json.dumps(private_entry["pull_arguments"]))["selection"]["record"]["body"] == private_body
-        b.call("history", body=json.dumps(dict(record_id=private["record_id"], version=1)),
-               expected="NOT_FOUND", not_contain=private_body)
+        history = b.call("history", body=json.dumps(dict(record_id=private["record_id"], version=1)))
+        assert history["versions"][0]["body"] == private_body
         b.call("pull", body=json.dumps(private_entry["pull_arguments"]),
                expected="AUTHORITY_DENIED", not_contain=private_body)
 

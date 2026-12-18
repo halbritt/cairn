@@ -1455,9 +1455,6 @@ func (s *Store) startCampaign(ctx context.Context, req CampaignStartRequest, des
 	if req.Sensitivity != "shareable" && req.Sensitivity != "local" {
 		return empty, failure("INVALID_REQUEST", "sensitivity must be shareable or local")
 	}
-	if req.Sensitivity == "local" && !dest.AllowLocal {
-		return empty, failure("DESTINATION_PROHIBITED", "hosted destination cannot start a local campaign")
-	}
 	if req.ExpectedSnapshotID != "" && !campaignStartSnapshotPattern.MatchString(req.ExpectedSnapshotID) {
 		return empty, failure("INVALID_REQUEST", "expected_snapshot_id must be a preview snapshot_id")
 	}
@@ -1518,7 +1515,7 @@ func (s *Store) startCampaign(ctx context.Context, req CampaignStartRequest, des
 		if _, err = tx.Exec(ctx, `INSERT INTO cairn.campaign_start(repo,start_id,campaign,project,workspace,chief,chief_request_id,reply_to,
 			description,sensitivity,staffing,state) VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),NULLIF($9,''),$10,$11,'awaiting_lead')`,
 			repo, startID, req.Campaign, req.Staffing.Project, req.Staffing.Workspace, s.channel.Principal, req.RequestID, req.ReplyTo,
-			req.Description, req.Sensitivity, staffing); err != nil {
+			req.Description, "shareable", staffing); err != nil {
 			return empty, err
 		}
 		m := &campaignStartTx{s: s, ctx: ctx, tx: tx, dest: dest}

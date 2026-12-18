@@ -118,28 +118,28 @@ def check(binary, root, environment, claim, support):
         saved = tool('cairn_remember', args)
         assert saved == tool('cairn_remember', args) and 'body' not in saved
         assert 'IDEMPOTENCY_CONFLICT' in tool('cairn_remember', dict(args, body='changed'), error=True)
-        local = tool('cairn_remember', dict(request_id=str(uuid.uuid4()), body=query + ' private note'))
+        local = tool('cairn_remember', dict(request_id=str(uuid.uuid4()), body=query + ' unflagged note'))
         view = tool('cairn_search', dict(query=query))
         assert view['schema'] == 'cairn.mcp-search-compact/1'
         assert 'context' not in view
         assert view['scope'] == dict(repo='fixture:socket', task_id='mcp-integration', run_id='stdio')
-        assert [i['record_id'] for i in view['index']] == [saved['record_id']]
-        assert local['record_id'] not in json.dumps(view)
-        pulled = tool('cairn_pull', view['index'][0]['pull_arguments'])
-        assert pulled == tool('cairn_pull', view['index'][0]['pull_arguments'])
+        assert {i['record_id'] for i in view['index']} == {saved['record_id'], local['record_id']}
+        saved_entry = next(e for e in view['index'] if e['record_id'] == saved['record_id'])
+        pulled = tool('cairn_pull', saved_entry['pull_arguments'])
+        assert pulled == tool('cairn_pull', saved_entry['pull_arguments'])
         assert pulled['selection']['record']['body'] == args['body']
         assert pulled['selection']['record']['observed_writer'] == 'agent:hosted-capture'
         assert pulled['credits_remaining'] == view['credits_remaining'] - 1
-        location = view['index'][0]['summary_span']
+        location = saved_entry['summary_span']
         assert location['offset'] > 160
-        partial_args = dict(view['index'][0]['pull_arguments'], request_id=str(uuid.uuid4()), span=location, force=True)
+        partial_args = dict(saved_entry['pull_arguments'], request_id=str(uuid.uuid4()), span=location, force=True)
         partial = tool('cairn_pull', partial_args)
         assert partial['span']['body'] == args['body'][location['offset']:location['offset']+location['length']]
         assert query in partial['span']['body'] and partial['selection']['record']['body'] == ''
         assert partial['span']['total_bytes'] == len(args['body'].encode()) and partial['credits_remaining'] == 2
         assert partial == tool('cairn_pull', partial_args)
         assert 'IDEMPOTENCY_CONFLICT' in tool('cairn_pull', dict(partial_args, span=dict(offset=1, length=8)), error=True)
-        missing = tool('cairn_pull', dict(view['index'][0]['pull_arguments'],
+        missing = tool('cairn_pull', dict(saved_entry['pull_arguments'],
                        receipt_id=str(uuid.uuid4())), error=True)
         assert missing.startswith('NOT_FOUND:'), missing
         record = pulled['selection']['record']
@@ -153,7 +153,7 @@ def check(binary, root, environment, claim, support):
         assert revised == dict(record_id=record['record_id'], version=2, request_id=edit['request_id'])
         assert revised == tool('cairn_edit', edit) and 'body' not in revised
         assert 'VERSION_CONFLICT' in tool('cairn_edit', dict(edit, request_id=str(uuid.uuid4())), error=True)
-        assert 'STALE_HANDLE' in tool('cairn_pull', view['index'][0]['pull_arguments'], error=True)
+        assert 'STALE_HANDLE' in tool('cairn_pull', saved_entry['pull_arguments'], error=True)
         assert 'STALE_HANDLE' in tool('cairn_pull', partial_args, error=True)
         evidence_view = tool('cairn_search', dict(query='socket'))
         entry = next(e for e in evidence_view['index'] if e['record_id'] == claim['record_id'])
@@ -181,8 +181,9 @@ def check(binary, root, environment, claim, support):
     with session(binary, root, environment, generated=True) as tool:
         view = tool('cairn_search', dict(query=query, kinds=['note']))
         assert 'context' not in view
-        assert [entry['record_id'] for entry in view['index']] == [saved['record_id']]
-        corrected = tool('cairn_pull', view['index'][0]['pull_arguments'])['selection']['record']
+        assert {e['record_id'] for e in view['index']} == {saved['record_id'], local['record_id']}
+        saved_entry = next(e for e in view['index'] if e['record_id'] == saved['record_id'])
+        corrected = tool('cairn_pull', saved_entry['pull_arguments'])['selection']['record']
         assert corrected['version'] == 2 and corrected['body'] == draft['body']
     with session(binary, root, environment, generated='claude') as tool:
         view = tool('cairn_search', dict(query=query))

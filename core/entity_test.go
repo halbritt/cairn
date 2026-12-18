@@ -131,6 +131,9 @@ func TestEntityRetrievalPreservesGatesAcrossModes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if gate == "private" {
+					markLocal(t, s, r.RecordID)
+				}
 				excluded = append(excluded, r.RecordID)
 			}
 			d.Entities, d.Body = nil, "repair fixture: general guidance"

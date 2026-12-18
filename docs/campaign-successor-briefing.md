@@ -30,7 +30,7 @@ that comparison unavailable. The comparison describes current records and
 observations rather than reconstructing a revision history.
 
 Coverage includes active ledger rows and rows changed since the readable
-review, the recent window of 256 campaign request events of eligible sensitivity,
+review, the recent window of 256 campaign request events,
 and requests explicitly linked by ledger event or delivery ID. The store
 rechecks event and delivery authority separately from ledger scope for each
 link. Request observations examine up to 16 authorized deliveries, declaring

@@ -49,9 +49,9 @@ changed: inspect the current version before retrying. Ordinary agent tools canno
 perform this review or promote the lesson.
 
 The association is local unless that exact review sets `signature_shareable` to
-true. Sharing the lesson alone does not publish its association with a private
-failure. Hosted retrieval needs both the explicit review choice and a shareable,
-eligible lesson. Sharing the association does not deliver proposal reasons,
+true. This review choice remains independent of the retired note label.
+Hosted retrieval needs both the explicit review choice and an eligible
+lesson. Sharing the association does not deliver proposal reasons,
 assessment bodies, raw logs or source evidence. `proposal` and `proposal-history`
 show the review's sharing choice; false is omitted from their JSON responses.
 The flag is accepted only for conversion. Reopening or replacing a review does

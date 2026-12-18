@@ -51,6 +51,7 @@ func TestProtectedDemandExplanationAndRelevance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, s, hidden.RecordID)
 	req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Query: "fixture_error QUERY_CANARY", Purpose: "planning", AvailableTokens: 64000}
 	p, err := s.Compile(ctx, req, Destination{"hosted", false})
 	if err != nil {

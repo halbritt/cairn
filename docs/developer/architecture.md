@@ -10,7 +10,7 @@ agent's workflow.
 
 1. A client authenticates with a provisioned token. The API establishes the
    principal, collection access, and delivery destination.
-2. Search applies scope, currentness, sensitivity, conflict, and authority checks
+2. Search applies scope, currentness, conflict and authority checks
    before ranking eligible records. It returns required context and a bounded
    index of optional sources.
 3. The client pulls selected sources using the returned receipt and handles.

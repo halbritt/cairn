@@ -618,6 +618,7 @@ func TestReviewPrivacyOwnerAndSessionIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, b, localResult.RecordID)
 
 	replyReq := PublishEventRequest{
 		RequestID:     uuid.NewString(),

@@ -17,7 +17,7 @@ note for a distinct decision or procedure.
 | --- | --- |
 | Reusable across tasks | Use repository scope, the default. Your provisioned collection can serve multiple projects, so name the actual project in the note. |
 | Applies to one task or run | In the CLI, add `--task TASK` and, for one run, `--run RUN`. In MCP, use `scope: "task"` or `"run"` to use the labels configured by your host. |
-| Suitable for hosted delivery | Use `--shareable` in the CLI or `shareable: true` in MCP. The default is local sensitivity, which excludes the note from hosted searches. A local destination still applies the profile's access checks. |
+| Must stay on this machine | Keep it out of Cairn. Hosted profiles with collection access can retrieve eligible notes and cited evidence. |
 | Applies only under specific conditions | Write the conditions in the note. Use [explicit applicability pins](../currentness-and-replay.md#saving-guidance-with-explicit-applicability) when retrieval itself should require a matching revision, task phase, or other supported constraint. |
 
 Scope and pins constrain retrieval using declared labels. Changes to either
@@ -36,14 +36,14 @@ path.
 ```sh
 capture_request="$(python3 -c 'import uuid; print(uuid.uuid4())')"
 cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_AGENT_TOKEN_FILE" remember \
-  --repo "$CAIRN_COLLECTION" --request-id "$capture_request" --kind procedure --shareable \
+  --repo "$CAIRN_COLLECTION" --request-id "$capture_request" --kind procedure \
   'Example project: run database tests against disposable clusters. Check the test runner configuration before changing the database URL.'
 ```
 
 Keep the returned `record_id` and `version`. For multiline text, use
 `--stdin < note.txt` in place of the text argument. A note body must be nonblank,
 valid UTF-8 and at most 65,536 bytes. In MCP, call `cairn_remember` with
-`request_id`, `body`, and your chosen `kind`, `scope`, and `shareable` values.
+`request_id`, `body` and your chosen `kind` and `scope`.
 See the [MCP tool reference](../reference/mcp-tools.md#save-and-correct).
 
 If a response is lost, repeat the write with the same request UUID and exactly
@@ -90,8 +90,8 @@ operation requires a complete draft.
 If a reader needs to inspect an exact passage, [capture a selected source
 file](../evidence-refresh.md#capture-a-selected-file) and keep its evidence ID and
 SHA-256. Use [ordinary evidence citations](../evidence-citations.md#ordinary-notes)
-to attach the source, optionally selecting byte ranges. A shareable note requires
-shareable sources. A citation update creates a new note version. Earlier versions
+to attach the source, optionally selecting byte ranges. Choose evidence suitable
+for hosted clients. A citation update creates a new note version. Earlier versions
 retain their citations, and a body-only edit preserves the current citations, so
 review the links when the basis for the advice changes.
 

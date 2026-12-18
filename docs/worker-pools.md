@@ -40,7 +40,7 @@ separately.
 
 ## Publish
 
-Save a shareable source note, then publish its exact version:
+Save a source note, then publish its exact version:
 
 ```sh
 cairn publish --profile codex --request-id NEW_UUID --pool coding \
@@ -50,8 +50,8 @@ cairn publish --profile codex --request-id NEW_UUID --pool coding \
 
 Workspace is mandatory and exact. Optional `--harness`, `--model`, and repeated
 `--capability` selectors must match configured launcher metadata. The source
-does not supply a command or change a slot's workspace. Only shareable request
-sources can enter the current hosted worker pool.
+does not supply a command or change a slot's workspace. Choose content
+suitable for the hosted worker pool.
 
 Publication records a queued request with no delivery. An eligible slot's claim
 creates its first delivery, wake attempt and assignment in one transaction.

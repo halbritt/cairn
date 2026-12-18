@@ -51,8 +51,8 @@ not authentication or proof of an individual execution attempt.
    to explain when it applies. Include its source or verification method.
 3. Use the default `repository` capture scope for guidance shared across tasks.
    Use `task` or `run` only when the note belongs to those configured labels.
-4. Set `shareable: true` only for content that may be delivered to hosted models.
-   Local-only notes are withheld from hosted searches.
+4. Keep private material out of Cairn. Hosted agents with the right collection
+   access can retrieve eligible notes, including ones saved before [migration 120](operator/retire-local-label.md).
 5. Correct an existing note with its current version when guidance changes.
 
 Ordinary notes remain fallible testimony. A saved preference or procedure does

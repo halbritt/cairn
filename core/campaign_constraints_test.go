@@ -501,7 +501,7 @@ func plainSource(t *testing.T, s *Store, repo, sensitivity, body string) RecordV
 	return RecordVersionRef{RecordID: r.RecordID, Version: r.Version}
 }
 
-func TestCampaignConstraintShareableEventCarriesNoLocalConstraints(t *testing.T) {
+func TestCampaignConstraintsFollowLegacyCampaignFlag(t *testing.T) {
 	ctx := context.Background()
 	repo, root, worker, workerInbox := plainCampaign(t, "local")
 	local := Destination{"local", true}
@@ -509,16 +509,14 @@ func TestCampaignConstraintShareableEventCarriesNoLocalConstraints(t *testing.T)
 
 	if _, err := root.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
 		RequestID: uuid.NewString(), Repo: repo, Campaign: "guardrails", Kind: "constraint",
-		ItemKey: "local-rule", Summary: "Local only rule",
+		ItemKey: "local-rule", Summary: "Test before landing",
 	}, local); err != nil {
 		t.Fatal(err)
 	}
 
-	// A shareable event bound to the local campaign: no local constraints,
-	// and the campaign identity itself is redacted for the hosted reader.
+	// A hosted worker must see the rule even when the original campaign
+	// was created through a client that still passes the retired label.
 	shareableRef := plainSource(t, root, repo, "shareable", "shareable assignment")
-	// Published through the local destination (as campaign sends are), so
-	// the event is shareable while its campaign is local.
 	ev, err := root.PublishEvent(ctx, PublishEventRequest{
 		RequestID: uuid.NewString(), Repo: repo, Campaign: "guardrails", Kind: "request",
 		Ref: shareableRef, Destination: EventDestination{Type: "agent", Name: workerInbox}, Summary: "shareable work",
@@ -529,22 +527,25 @@ func TestCampaignConstraintShareableEventCarriesNoLocalConstraints(t *testing.T)
 	if ev.Campaign != "guardrails" {
 		t.Fatalf("campaign not bound at publish: %q", ev.Campaign)
 	}
-	// The same event read back through the hosted destination redacts it.
 	page, err := worker.Events(ctx, EventQuery{Repo: repo}, hosted)
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := false
 	for _, e := range page.Events {
-		if e.EventID == ev.EventID && e.Campaign != "" {
-			t.Fatalf("local campaign leaked to hosted reader: %q", e.Campaign)
+		if e.EventID == ev.EventID {
+			found = e.Campaign == "guardrails"
 		}
+	}
+	if !found {
+		t.Fatal("hosted worker cannot find the event and its campaign")
 	}
 	nx, err := worker.NextEvent(ctx, NextEventRequest{Repo: repo, LeaseSeconds: 60}, hosted)
 	if err != nil || nx.Delivery == nil {
 		t.Fatalf("hosted NextEvent: %+v %v", nx, err)
 	}
-	if nx.Delivery.CampaignContext != nil || nx.Delivery.Event.Campaign != "" {
-		t.Fatalf("shareable delivery carried local campaign data: ctx=%+v campaign=%q", nx.Delivery.CampaignContext, nx.Delivery.Event.Campaign)
+	if nx.Delivery.CampaignContext == nil || !strings.Contains(nx.Delivery.CampaignContext.Text, "Test before landing") || nx.Delivery.Event.Campaign != "guardrails" {
+		t.Fatalf("hosted delivery missing constraints: ctx=%+v campaign=%q", nx.Delivery.CampaignContext, nx.Delivery.Event.Campaign)
 	}
 	if _, err := worker.CompleteEvent(ctx, CompleteEventRequest{
 		RequestID: uuid.NewString(), DeliveryID: nx.Delivery.DeliveryID, LeaseID: nx.Delivery.LeaseID, Disposition: "handled",
@@ -552,7 +553,7 @@ func TestCampaignConstraintShareableEventCarriesNoLocalConstraints(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// A local event in the same campaign, read locally, carries them.
+	// The local destination receives the same constraints.
 	localRef := plainSource(t, root, repo, "local", "local assignment")
 	if _, err := root.PublishEvent(ctx, PublishEventRequest{
 		RequestID: uuid.NewString(), Repo: repo, Campaign: "guardrails", Kind: "request",
@@ -564,7 +565,7 @@ func TestCampaignConstraintShareableEventCarriesNoLocalConstraints(t *testing.T)
 	if err != nil || nx.Delivery == nil {
 		t.Fatalf("local NextEvent: %+v %v", nx, err)
 	}
-	if nx.Delivery.CampaignContext == nil || !strings.Contains(nx.Delivery.CampaignContext.Text, "Local only rule") {
+	if nx.Delivery.CampaignContext == nil || !strings.Contains(nx.Delivery.CampaignContext.Text, "Test before landing") {
 		t.Fatalf("local delivery missing constraints: %+v", nx.Delivery.CampaignContext)
 	}
 }

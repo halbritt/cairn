@@ -28,8 +28,8 @@ inspection commands accept `record_id`. The API refuses grant-bearing
 supersession; B retirement stays on the operator CLI. Hosted profiles cannot
 inspect protected impact or replacement metadata.
 
-The replacement must stay within the old record's repository, task/run scope,
-applicability and sensitivity restrictions. Narrowing is permitted: the old
+The replacement must stay within the old record's repository, task/run scope
+and applicability restrictions. Narrowing is permitted. The old
 record retires everywhere, while the replacement applies only within its own
 scope. Supersession does not copy or widen the replacement. A B replacement
 must have reconciled attribution, live authority and resolvable evidence at the

@@ -398,6 +398,20 @@ func TestHistoryDiffIntegrationOrchardAndRefusalEquivalence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The API stores every note shareable (CAIRN-1152). Read paths still honor
+	// a row that an older binary stored local, so these cases start from one.
+	markLocal := func(recordID string) {
+		t.Helper()
+		db, err := pgx.Connect(ctx, env.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close(ctx)
+		if _, err = db.Exec(ctx, `UPDATE cairn.memory_record SET sensitivity='local' WHERE record_id=$1`, recordID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	markLocal(narrow.RecordID)
 	preview, err := env.admin.PreviewRetraction(ctx, orchard.RecordID)
 	if err != nil {
 		t.Fatal(err)
@@ -474,6 +488,7 @@ func TestHistoryDiffIntegrationOrchardAndRefusalEquivalence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(privConflict.RecordID)
 	dispute, err := env.admin.Dispute(ctx, core.DisputeRequest{
 		RequestID: uuid.NewString(), RecordIDs: []string{pubConflict.RecordID, privConflict.RecordID}, Reason: "Two positions",
 	})

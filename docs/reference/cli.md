@@ -81,7 +81,7 @@ and run identifiers throughout a task.
 cairn agent search --repo /path/to/collection --task docs-review --run review-1 \
   'database test procedure'
 cairn agent pull RECEIPT_UUID HANDLE_UUID
-cairn agent remember --repo /path/to/collection --kind procedure --shareable \
+cairn agent remember --repo /path/to/collection --kind procedure \
   'Run database tests in a disposable PostgreSQL cluster.'
 ```
 
@@ -105,8 +105,8 @@ cairn agent sources list
 
 See [batch pull and source inventory](../source-inventory.md).
 
-`remember` defaults to repository-wide applicability and local sensitivity.
-`--shareable` permits hosted delivery. Supported ordinary kinds are `note`,
+`remember` defaults to repository-wide applicability. The old `--shareable`
+flag has no effect. Supported ordinary kinds are `note`,
 `observation`, `claim`, `lesson`, `procedure`, `decision`, and `preference`.
 For deliberate retryable writes, choose `--request-id UUID` before the first
 attempt. Use `--stdin` to supply a selected body from stdin.

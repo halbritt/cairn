@@ -373,9 +373,6 @@ func (s *Store) HandoffCampaignCoordinator(ctx context.Context, req HandoffCampa
 		if len(req.Note) > MaxCampaignHandoffNoteLen {
 			return empty, failure("BUDGET_REFUSED", "handoff note exceeds 8192-byte limit")
 		}
-		if !req.Shareable && !dest.AllowLocal {
-			return empty, failure("DESTINATION_PROHIBITED", "hosted destination requires shareable: true")
-		}
 	}
 	callerSession := s.session
 	view := *s
@@ -707,9 +704,6 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 			return empty, cErr
 		}
 	}
-	if req.Note != "" && camp.Sensitivity == "shareable" && !req.Shareable {
-		return empty, failure("DESTINATION_PROHIBITED", "freeform handoff note in a shareable campaign requires shareable: true")
-	}
 	if req.OnlyIfThresholdReached && !status.ShouldHandoff {
 		return CoordinatorHandoffResult{
 			Performed: false, Campaign: camp, RoleAddress: camp.RoleAddress, FromPrincipal: oldPrincipal, Status: status,
@@ -792,7 +786,7 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 	if err = hDraft.validate(); err != nil {
 		return empty, err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1,1,$2)`, hRecID, camp.Sensitivity); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1,1,'shareable')`, hRecID); err != nil {
 		return empty, err
 	}
 	hRec, err := insertVersion(ctx, tx, hRecID, 1, hDraft)

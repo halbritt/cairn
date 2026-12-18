@@ -98,7 +98,7 @@ revision. Publication locks the selected session, checks those fields and curren
 presence, and creates the event/delivery in one transaction. A changed context,
 replaced execution, expiry, restore or inaccessible recipient returns
 `STALE_RESOLUTION` with no event. Resolve again for a new intended publication.
-A shareable event cannot retain a local-only session resolution. Under an
+The event cannot retain a local-only session resolution. Under an
 `enforce` [admission policy](event-admission.md), publication can also refuse
 with a typed capacity, rate, or closure reason (or `CLOSURE_UNRECONCILED` /
 `RATE_UNRECONCILED`). Follow its retry guidance; an unchanged

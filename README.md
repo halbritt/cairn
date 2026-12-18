@@ -77,7 +77,7 @@ Each preview prints JSON with the configuration diff and, in `data.next`, a `cai
 
 Start a new Claude Code session in the project and say:
 
-> Save a shareable note in Cairn: Orchard exports use UTC so rows from different time zones compare cleanly.
+> Save a note in Cairn: Orchard exports use UTC so rows from different time zones compare cleanly.
 
 Then open Codex and ask:
 
@@ -93,7 +93,7 @@ Cairn stores notes and delivers messages. How you split up work and who checks i
 
 Ask an agent to save what's worth keeping, and ask for it later. Agents can only find what was saved. Optional [session hooks](docs/operator/lifecycle-staging.md) can search and save for you in the clients that support them.
 
-Notes are local-only unless you mark them shareable. The profiles above are for hosted models, so they can't find a local-only note. Say "shareable" when you save something those agents should see, and keep secrets out of shared notes. For a model that runs on your machine, [create a local profile](docs/operator/configuration.md).
+Hosted and local agents can find eligible notes in the collections they can access. Keep secrets and private material out of Cairn. Migration 120 also makes previously local notes, evidence and campaign records available to hosted clients. [Review the upgrade and backup steps](docs/operator/retire-local-label.md) before updating an existing store.
 
 When a decision changes, [correct the note](docs/guides/memory-capture.md). You can still [read the earlier version](docs/record-history.md).
 

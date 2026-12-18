@@ -47,6 +47,7 @@ func TestReissueCannotExposeLocalCausalHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, a, private.RecordID)
 	local := Destination{Name: "local", AllowLocal: true}
 	publishFixture(t, a, b, private, local)
 	delivery := nextFixture(t, b, local)

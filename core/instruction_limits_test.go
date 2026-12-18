@@ -328,6 +328,7 @@ func TestInstructionLimitsDoNotExposePrivateCategoryCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, op, private.RecordID)
 	draft.Body = "Visible instruction"
 	draft.Sensitivity = "shareable"
 	_, err = op.Issue(ctx, IssueRequest{RequestID: uuid.NewString(), Draft: draft, GrantID: root.ID, Mandatory: true, PolicyKey: "public", Category: "security", Reason: "Deliver this shareable category-labelled instruction"})

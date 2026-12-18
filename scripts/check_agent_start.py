@@ -35,8 +35,8 @@ def check(binary, root, environment, grant):
     body = marker + ': retained selected context. ' + 'Useful source detail. ' * 250 + 'Exact source ending.'
     scope = dict(repo='fixture:socket', task_id='compact-start', run_id='compact-start')
     saved = call(['agent', '--token-file', str(root / 'hosted-agent.token'), 'remember',
-                  '--repo', scope['repo'], '--shareable', '--kind', 'lesson', '--', body], {})
-    local = call(['agent', 'remember', '--repo', scope['repo'], '--', marker + ': private source'], {})
+                  '--repo', scope['repo'], '--kind', 'lesson', '--', body], {})
+    local = call(['agent', 'remember', '--repo', scope['repo'], '--', 'Unrelated source ' + uuid.uuid4().hex], {})
     required = call(['issue'], dict(request_id=str(uuid.uuid4()), grant_id=grant['grant_id'],
                     draft=dict(kind='instruction', body='Preserve the startup fixture provenance.',
                                claim_type='self', sensitivity='shareable', scope=scope), mandatory=True,
@@ -66,7 +66,7 @@ def check(binary, root, environment, grant):
     assert actual_prompt == prompt and len(initial.encode()) <= 8192
     assert view['context']['task_phase'] == 'validation' and view['source_schema'] == 'cairn.semantic/17'
     assert view['scope'] == scope and view['destination'] == dict(name='hosted', allow_local=False)
-    assert [e['record_id'] for e in view['index']] == [saved['record_id']]
+    assert {e['record_id'] for e in view['index']} == {saved['record_id']}
     assert any(s['record']['record_id'] == required['record_id'] and s['mandatory'] for s in view['selected'])
     assert local['record_id'] not in initial and body not in initial
     assert 'pull_command' not in initial and str(root / 'hosted-agent.token') not in initial
@@ -77,7 +77,7 @@ def check(binary, root, environment, grant):
     piped_result = json.loads(piped.stdout)
     piped_view, piped_prompt = memory_input(piped_result['stdin'])
     assert piped_prompt == prompt and piped_result['args'] == [literal] and piped_result['env'] == {}
-    assert [e['record_id'] for e in piped_view['index']] == [saved['record_id']]
+    assert {e['record_id'] for e in piped_view['index']} == {saved['record_id']}
     assert len(piped_result['stdin'].encode()) <= 8192
     # Reading a selected task file must preserve bytes that shell command
     # substitution would strip, including trailing newlines and CRLF.
@@ -96,7 +96,7 @@ def check(binary, root, environment, grant):
         file_view, file_prompt = memory_input(delivered)
         assert file_prompt == task_text
         assert len(delivered.encode()) <= 8192 and str(task_path) not in delivered
-        assert [e['record_id'] for e in file_view['index']] == [saved['record_id']]
+        assert {e['record_id'] for e in file_view['index']} == {saved['record_id']}
         assert any(s['record']['record_id'] == required['record_id'] for s in file_view['selected'])
         assert inspected['env'] == {}
         if carrier == 'argv':
@@ -110,7 +110,7 @@ def check(binary, root, environment, grant):
     assert closed.returncode == 0, closed.stderr
     closed_result = json.loads(closed.stdout)
     assert memory_input(closed_result['stdin'])[1] == prompt and closed_result['args'] == []
-    pull = view['index'][0]['pull_arguments']
+    pull = next(e for e in view['index'] if e['record_id'] == saved['record_id'])['pull_arguments']
     whole = subprocess.run([*agent, 'expand'], input=json.dumps(pull), env=environment,
                            capture_output=True, text=True, timeout=15)
     assert whole.returncode == 2 and json.loads(whole.stdout)['status'] == 'BUDGET_REFUSED', whole.stdout
@@ -167,5 +167,5 @@ def check(binary, root, environment, grant):
     native_start.extend(['--carrier', 'stdin'])
     print('Explicit startup preserves mandatory context, literal argv, PID/exit/signals and caller-bound spans; local destination and exhausted budgets refuse')
     return dict(marker=marker, body=body, record_id=saved['record_id'], start=native_start, prompt=prompt,
-                scope=scope, required_record_id=required['record_id'], local_record_id=local['record_id'],
+                scope=scope, required_record_id=required['record_id'], unrelated_record_id=local['record_id'],
                 initial_bytes=len(initial.encode()), bootstrap_receipt_id=view['receipt_id'])

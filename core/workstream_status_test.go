@@ -142,34 +142,23 @@ func TestWorkstreamStatusAuthorizationBudgetsAndSensitivity(t *testing.T) {
 	}, dest)
 	requireCode(t, err, "VERSION_CONFLICT")
 
-	// Sensitivity isolation: omitting Sensitivity on a local stream preserves local sensitivity;
-	// hosted callers see NOT_FOUND on AuthorizeWorkstreamStatus (no existence oracle).
-	_, err = leadView.SetWorkstreamStatus(ctx, SetWorkstreamStatusRequest{
+	// The legacy local flag is accepted and stored shareable (CAIRN-1152),
+	// so a hosted reader sees the stream.
+	if st, err := leadView.SetWorkstreamStatus(ctx, SetWorkstreamStatusRequest{
 		RequestID: uuid.NewString(), Stream: "semantic", State: "done", Sensitivity: "local",
-	}, localDest)
-	requireCode(t, err, "DESTINATION_PROHIBITED")
-
-	if _, err := f.operator().SetWorkstreamStatus(ctx, SetWorkstreamStatusRequest{
-		RequestID: uuid.NewString(), Repo: f.repo, Stream: "private-lane", State: "active",
-		Current: "Local secret lane", Sensitivity: "local",
-	}, localDest); err != nil {
-		t.Fatal(err)
+	}, localDest); err != nil || st.Sensitivity != "shareable" {
+		t.Fatalf("legacy local flag on an existing stream: %+v %v", st, err)
 	}
-	stPreserved, err := f.operator().SetWorkstreamStatus(ctx, SetWorkstreamStatusRequest{
-		RequestID: uuid.NewString(), Repo: f.repo, Stream: "private-lane", State: "waiting",
-		Current: "Still local when Sensitivity omitted",
-	}, localDest)
-	if err != nil || stPreserved.Sensitivity != "local" {
-		t.Fatalf("omitting Sensitivity promoted local stream: %+v %v", stPreserved, err)
+	if st, err := f.operator().SetWorkstreamStatus(ctx, SetWorkstreamStatusRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Stream: "private-lane", State: "active",
+		Current: "Formerly local lane", Sensitivity: "local",
+	}, localDest); err != nil || st.Sensitivity != "shareable" {
+		t.Fatalf("legacy local flag on a new stream: %+v %v", st, err)
 	}
 	hostedBoard, err := succView.GetWorkstreamStatus(ctx, GetWorkstreamStatusRequest{Stream: "private-lane"}, dest)
-	if err != nil || len(hostedBoard.Streams) != 0 {
-		t.Fatalf("local stream leaked to hosted reader: %+v %v", hostedBoard, err)
+	if err != nil || len(hostedBoard.Streams) != 1 || hostedBoard.Streams[0].Current != "Formerly local lane" {
+		t.Fatalf("hosted reader of a legacy-flag stream: %+v %v", hostedBoard, err)
 	}
-	_, err = succView.AuthorizeWorkstreamStatus(ctx, AuthorizeWorkstreamStatusRequest{
-		RequestID: uuid.NewString(), Stream: "private-lane", Writer: successor.Inbox,
-	}, dest)
-	requireCode(t, err, "NOT_FOUND")
 
 	// Explicit operator ownership transfer (event-scoped successor grants do not confer blanket stream takeover).
 	if _, err := f.operator().AuthorizeWorkstreamStatus(ctx, AuthorizeWorkstreamStatusRequest{
@@ -180,7 +169,7 @@ func TestWorkstreamStatusAuthorizationBudgetsAndSensitivity(t *testing.T) {
 	stSucc, err := succView.SetWorkstreamStatus(ctx, SetWorkstreamStatusRequest{
 		RequestID: uuid.NewString(), Stream: "semantic", State: "done", Current: "Finished",
 	}, dest)
-	if err != nil || stSucc.Owner != successor.Inbox || stSucc.Revision != 6 {
+	if err != nil || stSucc.Owner != successor.Inbox || stSucc.Revision != 7 {
 		t.Fatalf("operator-transferred successor write failed: %+v %v", stSucc, err)
 	}
 }

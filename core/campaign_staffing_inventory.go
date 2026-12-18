@@ -37,9 +37,6 @@ func (s *Store) PreviewCampaignStartFromStore(ctx context.Context, req CampaignS
 	if req.Sensitivity != "" && req.Sensitivity != "shareable" && req.Sensitivity != "local" {
 		return CampaignStartPreview{}, failure("INVALID_REQUEST", "sensitivity must be shareable or local")
 	}
-	if req.Sensitivity == "local" && !dest.AllowLocal {
-		return CampaignStartPreview{}, failure("DESTINATION_PROHIBITED", "local campaign preview requires a local destination")
-	}
 	pReq := CampaignStartPreviewRequest{
 		Repo:    req.Repo,
 		StartID: req.StartID,
@@ -55,7 +52,7 @@ func (s *Store) PreviewCampaignStartFromStore(ctx context.Context, req CampaignS
 		pReq.Staffing = &staffing
 	}
 	return s.previewCampaignStart(ctx, pReq, dest, func(ctx context.Context, tx pgx.Tx, repo, project, workspace string, d Destination) (CampaignStartInventory, error) {
-		sens := req.Sensitivity
+		sens := "shareable"
 		if req.StartID != "" {
 			loaded, err := loadStartSensitivityTx(ctx, tx, repo, req.StartID)
 			if err != nil {
@@ -72,7 +69,7 @@ func (s *Store) PreviewCampaignStartFromStore(ctx context.Context, req CampaignS
 // detection.
 func (s *Store) StartCampaignFromStore(ctx context.Context, req CampaignStartRequest, dest Destination) (CampaignStart, error) {
 	return s.startCampaign(ctx, req, dest, func(ctx context.Context, tx pgx.Tx, repo, project, workspace string, d Destination) (CampaignStartInventory, error) {
-		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, d, req.Sensitivity)
+		return s.loadCampaignStartInventoryTx(ctx, tx, repo, project, workspace, d, "shareable")
 	})
 }
 

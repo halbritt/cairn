@@ -194,6 +194,7 @@ func TestAgentEventsPrivateCausationAndForgottenResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, a, private.RecordID)
 	parent := publishFixture(t, a, b, private, local)
 	_, err = a.PublishEvent(ctx, PublishEventRequest{RequestID: uuid.NewString(), Kind: "response", Ref: RecordVersionRef{r.RecordID, 1}, Destination: EventDestination{"agent", b.channel.Principal}, CausationID: parent.EventID}, local)
 	requireCode(t, err, "DESTINATION_PROHIBITED")
@@ -208,8 +209,9 @@ func TestAgentEventsPrivateCausationAndForgottenResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, err := a.AgentEventStatus(ctx, EventStatusRequest{EventID: e.EventID}, hosted)
-	if err != nil || status.Deliveries[0].Result != nil {
-		t.Fatalf("hosted status disclosed local result: %+v %v", status, err)
+	// A result saved "local" is stored shareable (CAIRN-1152): hosted status names it.
+	if err != nil || status.Deliveries[0].Result == nil || *status.Deliveries[0].Result != *done.Result {
+		t.Fatalf("hosted status of a result saved local: %+v %v", status, err)
 	}
 	op, root := testOperator(t)
 	preview, err := op.PreviewDeletion(ctx, done.Result.RecordID)
@@ -481,6 +483,7 @@ func TestAgentEventsIdentityAndVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, a, private.RecordID)
 	req := PublishEventRequest{RequestID: uuid.NewString(), Kind: "notice", Action: "review", Ref: RecordVersionRef{private.RecordID, 1}, Destination: EventDestination{"agent", b.channel.Principal}}
 	_, err = a.PublishEvent(ctx, req, dest)
 	requireCode(t, err, "NOT_FOUND")

@@ -3,7 +3,7 @@
 `cairn-retrieval-eval` measures whether one retrieval setup finds the right
 notes better than another. It scores Cairn keyword search, an embedding model
 on its own (dense) and Cairn's semantic search, which interleaves keyword and
-dense results (hybrid). It works offline from a snapshot of your shareable
+dense results (hybrid). It works offline from a snapshot of your repository
 notes, a question set and relevance labels, so it does not load the live
 service or database while it ranks.
 
@@ -46,7 +46,7 @@ go build -ldflags "-X github.com/halbritt/cairn/internal/retrievaleval.Revision=
 
 | Command | Purpose |
 | --- | --- |
-| `snapshot` | Copy shareable notes and today's stored worker vectors from PostgreSQL in one read-only transaction |
+| `snapshot` | Copy eligible notes and today's stored worker vectors from PostgreSQL in one read-only transaction |
 | `embed` | Embed every note and question with an endpoint or with today's worker |
 | `pool` | Collect candidate notes for judging from several rankers |
 | `packets` | Write blind judging packets for a pool or a list of pairs |
@@ -68,14 +68,13 @@ stored passage vectors in small batches with a pause between them.
 cairn-retrieval-eval snapshot --dsn "$CAIRN_DATABASE_URL" --collection "$HOME/git/your-repo"
 ```
 
-Every note records its sensitivity and scope, and the snapshot refuses to
-write a note that is not shareable or is limited to a task or run, even
-though its query already selects only those. A snapshot taken before notes
-recorded their sensitivity is refused by `assess` until
-`snapshot --check-scope --dsn ...` has read the current sensitivity and
-scope of each of its note versions from the database. That check rewrites
-the note file with the fields added and leaves the snapshot ID unchanged; a
-note that is no longer shareable, or no longer exists, makes it fail.
+Each snapshot records scope and the legacy `sensitivity` field. Migration 120
+normalizes all notes to `shareable`, so snapshots can include notes that were
+previously local. The snapshot still excludes notes limited to a task or run.
+For older files missing these fields, run `snapshot --check-scope --dsn ...`
+before `assess`. This reads current database metadata for each exact version
+and updates the note file without changing its snapshot ID. Missing or
+ineligible versions fail this check.
 
 ### Embed with an OpenAI-style endpoint
 

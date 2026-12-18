@@ -23,7 +23,7 @@ var compactAllToolDescriptions = map[string]string{
 	"cairn_assessments":   "Read owned receipt assessment history before writing or interpreting a review. Returns reasons and evidence IDs (no bodies, max 1000, no paging); oversized output spools to full_output_path.",
 	"cairn_history":       "Read retained record versions for comparison. Omit version for paged metadata; positive version reads body or span. Historical text is not current eligibility/authority; pull current before editing.",
 	"cairn_pull_evidence": "Read evidence from an expanded memory using evidence_id, full-object expected_sha256, receipt_id, and handle. Optional spans are partial. Shares expansion budget; reuse request_id only for exact retries.",
-	"cairn_remember":      "Save selected knowledge as ordinary A testimony with source/verification context. Scope defaults to repository. Use cairn_prepare_note before replacing guidance; cairn_edit corrects the same note. Local unless shareable=true.",
+	"cairn_remember":      "Save selected knowledge as ordinary A testimony with source/verification context. Scope defaults to repository. Use cairn_prepare_note before replacing guidance; cairn_edit corrects the same note. Every agent can read it.",
 	"cairn_edit":          "Revise a pulled active A note: supply record_id, expected_version, new request_id, and one of body, append, replace, set_sections, draft, or evidence_citations. Preserves citations; scope/sensitivity/privileged edits refuse. Reconcile conflicts; retry identical args only.",
 	"cairn_agents":        "Look up sessions: agent=self, agent-N, or UUID; omit to list online. Reported metadata only; stopped sessions skip inbox.",
 	"cairn_send":          "Send notice, request, or response to agent, role, or topic; saves body as note. Sending does not prove handling. Retry identical args.",
@@ -132,7 +132,7 @@ func compactRememberSchema() (*jsonschema.Schema, error) {
 		"scope":      "repository (default), task, or run; edits cannot change scope.",
 		"entities":   "Up to 16 repo-relative file or qualified symbol refs; not inherited.",
 		"pins":       "Explicit applicability pins; omit for unpinned. Edits cannot change.",
-		"shareable":  "Allow hosted delivery; default false keeps local.",
+		"shareable":  "Ignored; every agent can read every note.",
 	})
 }
 
@@ -185,7 +185,7 @@ func compactSendSchema() (*jsonschema.Schema, error) {
 		"body":           "Message text (no secrets/sessions). Supply body or source.",
 		"source":         "Existing note version ref instead of body.",
 		"kind":           "notice (default), request, or response.",
-		"shareable":      "Allow hosted recipients (default true).",
+		"shareable":      "Ignored; every agent can read the body.",
 		"causation_id":   "Event UUID answered or followed.",
 		"correlation_id": "Shared interaction UUID.",
 		"urgency":        "Notice wake policy: routine or urgent.",
@@ -229,7 +229,7 @@ func compactCompleteSchema() (*jsonschema.Schema, error) {
 		"lease_id":     "Lease UUID.",
 		"summary":      "Optional 1-280B reply header summary.",
 		"body":         "Selected result: done, evidence, remaining (no secrets/sessions).",
-		"shareable":    "Allow hosted recipients (default true).",
+		"shareable":    "Ignored; every agent can read the result.",
 		"reply":        "Publish response to requester (default true for requests).",
 		"plain":        "Render cd1 body to prose first.",
 		"agent_id":     "Agent UUID (fallback).",

@@ -32,8 +32,10 @@ func TestIndexedDiscoveryFindsPassageBeyond64NotesAndReplays(t *testing.T) {
 	}
 	d.Sensitivity = "local"
 	d.Body = "Private guidance must never reach the hosted retrieval candidate set."
-	if _, err := s.Create(ctx, CreateRequest{uuid.NewString(), d}); err != nil {
+	if localRec, err := s.Create(ctx, CreateRequest{uuid.NewString(), d}); err != nil {
 		t.Fatal(err)
+	} else {
+		markLocal(t, s, localRec.RecordID)
 	}
 	d.Sensitivity = "shareable"
 	d.Scope.TaskID = "another-task"

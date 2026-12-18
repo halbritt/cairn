@@ -65,7 +65,7 @@ the plugin owns the `cairn` server cleanly.
 
 Start a fresh Antigravity conversation (or restart Antigravity Desktop if the
 plugin does not appear under **Plugins > Installed**) and ask Antigravity to
-call `cairn_client_info` and read a known shareable note. To disable or
+call `cairn_client_info` and read a known note. To disable or
 uninstall the plugin, use **Plugins > Installed > Cairn for Windows**, run
 `agy plugin disable cairn-windows` or `agy plugin uninstall cairn-windows`, or
 remove `%USERPROFILE%\.gemini\config\plugins\cairn-windows`.

@@ -66,9 +66,10 @@ func TestAuthenticatedChannelOwnsIdentityAndScope(t *testing.T) {
 	if record["observed_writer"] != "agent:api" || record["witness"] != "testimony" {
 		t.Fatal("payload selected identity")
 	}
+	// Every note is readable by every enrolled agent (CAIRN-1152).
 	status, _ = call("/v1/get", token, map[string]any{"record_id": record["record_id"]})
-	if status != 404 {
-		t.Fatal("hosted profile read local content outside compiler")
+	if status != 200 {
+		t.Fatal("hosted profile cannot read a note saved without the shareable mark")
 	}
 	status, _ = call("/v1/use-report", token, core.UseReportRequest{Repo: repo, Limit: 100})
 	if status != 403 {
@@ -130,12 +131,8 @@ func TestAuthenticatedChannelOwnsIdentityAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(safeIndex, []byte("API lesson")) || bytes.Contains(safeIndex, []byte(record["record_id"].(string))) {
-		t.Fatal("hosted index disclosed local record")
-	}
-	encoded, _ := json.Marshal(result)
-	if bytes.Contains(encoded, []byte("API lesson")) {
-		t.Fatal("hosted profile leaked local content")
+	if !bytes.Contains(safeIndex, []byte(record["record_id"].(string))) {
+		t.Fatal("hosted index omitted a note saved without the shareable mark")
 	}
 	// Ordinary deletion uses the authenticated profile and returns metadata only.
 	draft.Scope.Repo = repo

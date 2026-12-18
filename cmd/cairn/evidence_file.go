@@ -14,7 +14,7 @@ func evidenceFileRequest(args []string) (core.EvidenceRequest, error) {
 	source := f.String("source", "", "retained source label (required; file path is not retained)")
 	repo := f.String("repo", defaultRepo(), "canonical repository identity")
 	request := generatedUUIDFlag(f, "request-id", "stable UUID for an identical retry")
-	share := f.Bool("shareable", false, "allow hosted delivery of this selected source")
+	share := f.Bool("shareable", false, "compatibility flag, content is shared within its authorized scope")
 	if err := f.Parse(args); err != nil {
 		return core.EvidenceRequest{}, invalid(err.Error())
 	}

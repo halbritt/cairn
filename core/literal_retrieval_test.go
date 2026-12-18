@@ -108,6 +108,7 @@ func TestQuotedMatchingPreservesGatesAndSemanticFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, s, private.RecordID)
 	d.Sensitivity, d.Body, d.Kind = "shareable", "to be filtered", "decision"
 	if _, err = s.Create(ctx, CreateRequest{uuid.NewString(), d}); err != nil {
 		t.Fatal(err)

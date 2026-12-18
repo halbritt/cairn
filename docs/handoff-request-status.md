@@ -77,7 +77,7 @@ and destination, and exactly at the supplied current version.
 - Items keep request order and IDs. `links` is always `caller_asserted`.
 - `availability: "unavailable"` returns only `item_id`, `event_id`, `availability` and
   `task_outcome`. An absent event, an event this caller cannot read, an event in
-  another collection, a local-only event under a hosted destination and an event that
+  another collection and an event that
   is not a request are indistinguishable.
   A readable handoff grants nothing here.
 - For an available request, `deliveries` lists up to 16 deliveries ordered by delivery
@@ -104,7 +104,7 @@ evidence before explicitly revising a saved handoff.
 
 | Code | Meaning |
 | --- | --- |
-| `NOT_FOUND` | The handoff is absent, in another collection, local-only under a hosted destination, or no longer active. These are not told apart. |
+| `NOT_FOUND` | The handoff is absent, in another collection, or no longer active. These are not told apart. |
 | `VERSION_CONFLICT` | The supplied version is not the handoff's current version. Read the current handoff and resubmit its links. |
 | `PAYLOAD_UNAVAILABLE` | The current handoff payload was excluded by deletion. |
 | `INVALID_REQUEST` | Closed-field, ID, uniqueness or count validation failed. |

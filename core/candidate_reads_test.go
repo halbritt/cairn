@@ -35,6 +35,9 @@ func TestIndexKeepsSourceIdentityAndVisibilityAcrossReadChunks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if draft.Sensitivity == "local" {
+			markLocal(t, s, record.RecordID)
+		}
 		records[record.RecordID] = record
 		if count == 1 {
 			first = record

@@ -250,6 +250,7 @@ func TestTeamDispatchMandateEligibility(t *testing.T) {
 	f := d.f
 	local := Destination{Name: "local", AllowLocal: true}
 	ref := plainSource(t, f.operator(), f.repo, "local", "Local mandate")
+	markLocal(t, f.operator(), ref.RecordID)
 	req := SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: d.campaign, Member: d.first.Inbox, Role: "dispatch", Mandate: &ref}
 	_, err := f.operator().SetTeamMember(ctx, req, local)
 	requireCode(t, err, "NOT_FOUND")

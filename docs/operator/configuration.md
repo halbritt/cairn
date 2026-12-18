@@ -36,7 +36,7 @@ JSON array. Each entry contains the following fields.
 | `principal` | Authenticated writer and default inbox identity. |
 | `repo` | Authorized collection identity. |
 | `role` | `agent` for ordinary operations, or `observer` for host-observed execution facts. |
-| `destination` | `hosted` or `local`. Hosted access excludes local-only bodies. |
+| `destination` | `hosted` or `local`. Choose the destination that matches the client. |
 | `remote`, `machine_id` | Remote-profile fields managed by machine provisioning. |
 
 The configuration and tokens must be regular files owned by the service user
@@ -51,8 +51,8 @@ store channel. An `observer` token does not grant authority to issue instruction
 or promote claims. Neither a body field nor a caller-selected label authenticates
 an observation.
 
-A local destination can read eligible local content as well as shareable content.
-It still has collection and operation restrictions. Use a hosted profile for
+Both destinations can retrieve eligible notes in authorized collections.
+Some operations still require a local profile. Use a hosted profile for
 hosted models; do not substitute local access to bypass a withheld result.
 These controls assume a trusted Unix account, not hostile processes sharing that
 account.

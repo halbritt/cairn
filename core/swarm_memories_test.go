@@ -19,6 +19,7 @@ func TestSwarmMemoriesVisibilityAndPaging(t *testing.T) {
 	hidden := handoffNote(t, s, repo, "shareable", strings.Repeat("ordinary ", 40)+"withheld")
 	old := handoffNote(t, s, repo, "shareable", "older note")
 	local := handoffNote(t, s, repo, "local", "local only")
+	markLocal(t, s, local.RecordID)
 	handoffNote(t, s, repo, "shareable", "withheld newer")
 	d := projectNote(repo)
 	d.Kind, d.Sensitivity, d.Body = "decision", "shareable", "a"+strings.Repeat("界", 120)+"Case%_test"

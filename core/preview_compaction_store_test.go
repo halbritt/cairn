@@ -39,6 +39,7 @@ func TestPreviewCompactionStoreHandlesReplayAndCurrentness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, s, privateNote.RecordID)
 	req := CompileRequest{CompactPreviewEntities: true, RequestID: uuid.NewString(), Scope: Scope{repo, "preview", "compact"}, Query: `"Handoff: Cairn retrieval usefulness"`, Purpose: "context", AvailableTokens: 6500}
 	dest := Destination{"hosted", false}
 

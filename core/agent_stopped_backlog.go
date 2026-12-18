@@ -302,7 +302,7 @@ func (s *Store) commitStoppedDeliveryNoticeTx(ctx context.Context, tx pgx.Tx, re
 		return out, err
 	}
 	noteID := uuid.NewString()
-	if _, err = tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1,1,$2)`, noteID, sensitivity); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1,1,'shareable')`, noteID); err != nil {
 		return out, err
 	}
 	rec, err := insertVersion(ctx, tx, noteID, 1, draft)

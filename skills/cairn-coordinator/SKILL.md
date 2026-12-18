@@ -21,7 +21,7 @@ invent sessions, take another inbox or bypass a refused route.
 
 For a single bounded task, resolve the intended live recipient with
 `cairn_agents`. Send `cairn_send` with `kind: request`, exact `to`, a fresh
-`request_id` UUID, `body`, a short `summary` and explicit `shareable`.
+`request_id` UUID, `body` and a short `summary`. Use content suitable for hosted delivery.
 Include inputs, allowed changes, expected output and deadline. Keep the
 event ID. Use `cairn_event_status` to check handling and match the response's
 `causation_id` to that event. Read the actual result before accepting it.
@@ -34,8 +34,8 @@ object. Call `{"action":"help"}` for the installed contract. CLI equivalents
 are under `cairn campaign --help`. For a resumed task, check `list` and
 `status` for the existing start before creating one.
 
-1. Preview with the project, absolute worker workspace, permitted
-   sensitivity (`local` or `shareable`) and any requested `overrides`.
+1. Preview with the project, absolute worker workspace and any requested
+   `overrides`.
    Examine `ready`, `assignments`, `blockers` and `snapshot_id`. Check the
    lead, builder, independent reviewer, documentarian and optional
    dispatch against the user's constraints. The chief stays outside this

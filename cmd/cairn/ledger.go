@@ -24,13 +24,13 @@ Subcommands:
   cairn ledger sync-context --campaign NAME [--request-id UUID]
   cairn ledger delta --campaign NAME [--epoch N] [--budget BYTES]  (read-only diagnosis; requires --session; does not advance the baseline)
   cairn ledger publish --campaign NAME --op-key KEY (--to PRINCIPAL | --topic TOPIC | --pool POOL [--workspace PATH --harness NAME --model NAME --capability CAP]) --kind EVENT_KIND --version N RECORD_UUID [--summary TEXT] [--blocker] [--action none|review|decide] [--supersedes KEY] [--causation-id UUID] [--correlation-id UUID] [--expect-by RFC3339] [--expect-next-by RFC3339] [--item-key KEY] [--item-kind KIND] [--item-status STATUS]
-  cairn ledger send --campaign NAME --op-key KEY (--to PRINCIPAL | --topic TOPIC | --pool POOL [--workspace PATH --harness NAME --model NAME --capability CAP]) --kind EVENT_KIND --stdin [--plain] [--shareable] [--source-kind NOTE_KIND] [--summary TEXT] [--blocker] [--action none|review|decide] [--supersedes KEY] [--causation-id UUID] [--correlation-id UUID] [--expect-by RFC3339] [--expect-next-by RFC3339] [--item-key KEY] [--item-kind KIND] [--item-status STATUS]
-  cairn ledger complete --campaign NAME --op-key KEY [--lease LEASE_UUID] --stdin [--shareable] [--source-kind NOTE_KIND] [--reply-to PRINCIPAL] [--causation-id UUID] [--correlation-id UUID] [--summary TEXT] [--item-key KEY] [--item-status STATUS] [--item-result-role deliverable|evidence] DELIVERY_UUID
+  cairn ledger send --campaign NAME --op-key KEY (--to PRINCIPAL | --topic TOPIC | --pool POOL [--workspace PATH --harness NAME --model NAME --capability CAP]) --kind EVENT_KIND --stdin [--plain] [--source-kind NOTE_KIND] [--summary TEXT] [--blocker] [--action none|review|decide] [--supersedes KEY] [--causation-id UUID] [--correlation-id UUID] [--expect-by RFC3339] [--expect-next-by RFC3339] [--item-key KEY] [--item-kind KIND] [--item-status STATUS]
+  cairn ledger complete --campaign NAME --op-key KEY [--lease LEASE_UUID] --stdin [--source-kind NOTE_KIND] [--reply-to PRINCIPAL] [--causation-id UUID] [--correlation-id UUID] [--summary TEXT] [--item-key KEY] [--item-status STATUS] [--item-result-role deliverable|evidence] DELIVERY_UUID
   cairn ledger ack --campaign NAME --op-key KEY [--lease LEASE_UUID] [--disposition handled|ignored|failed] [--code CODE] [--item-key KEY] [--item-kind KIND] [--item-status STATUS] DELIVERY_UUID
   cairn ledger successor-briefing --campaign NAME --session AGENT_UUID:EXECUTION_UUID [--budget BYTES] [--cursor CURSOR]
   cairn ledger handoff-check --campaign NAME
   cairn ledger compact --campaign NAME [--request-id UUID]
-  cairn ledger handoff --campaign NAME [--if-needed] (--to-session AGENT_UUID:EXECUTION_UUID | --to-agent-id UUID --to-execution-id UUID | --new-binding BINDING --new-native-session NATIVE_ID [--workspace PATH --harness NAME --project NAME --model NAME --delivery-mode existing-session|fresh-worker]) [--shareable] [--reason TEXT] [--note TEXT] [--request-id UUID]
+  cairn ledger handoff --campaign NAME [--if-needed] (--to-session AGENT_UUID:EXECUTION_UUID | --to-agent-id UUID --to-execution-id UUID | --new-binding BINDING --new-native-session NATIVE_ID [--workspace PATH --harness NAME --project NAME --model NAME --delivery-mode existing-session|fresh-worker]) [--reason TEXT] [--note TEXT] [--request-id UUID]
 
 Common flags: --profile NAME | --token-file FILE | --operator, --socket PATH, --repo COLLECTION | --collection COLLECTION, --session AGENT_UUID:EXECUTION_UUID | (--agent-id UUID --execution-id UUID)
 The get command returns the campaign description, members with their role labels, and ledger items in one call.
@@ -161,7 +161,7 @@ func ledgerCommand(ctx context.Context, args []string, input io.Reader, client *
 	expectNextByStr := f.String("expect-next-by", "", "notice expect-next-by timestamp (RFC3339)")
 	stdin := f.Bool("stdin", false, "read body from stdin")
 	plain := f.Bool("plain", false, "prose mode: render any cd1 body to human-readable prose before sending")
-	shareable := f.Bool("shareable", false, "mark created note shareable")
+	shareable := f.Bool("shareable", false, "compatibility flag, content is shared within its authorized scope")
 	sourceKind := f.String("source-kind", "note", "created note kind")
 	lease := f.String("lease", "", "delivery lease UUID")
 	replyTo := f.String("reply-to", "", "recipient principal for request completion response")

@@ -638,29 +638,6 @@ func (s *Store) refuseRoutedTransitionTx(ctx context.Context, tx pgx.Tx, old Rec
 	return failure("AUTHORITY_DENIED", "campaign "+route.access.campaign+" sends changes to repository-wide guidance to its documentarian; submit a proposal that names this record")
 }
 
-// localCampaignTx reports whether the writer works in a local campaign with a
-// documentarian. Such a writer keeps its workstream checkpoint local, and a
-// destination that cannot read local material cannot keep it at all.
-func (s *Store) localCampaignTx(ctx context.Context, tx pgx.Tx, repo string, writer resolvedWriter, dest Destination) (bool, error) {
-	if writer.principal == "" {
-		return false, nil
-	}
-	if present, err := documentarianSchemaTx(ctx, tx); err != nil || !present {
-		return false, err
-	}
-	var local bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM cairn.agent_team_campaign c JOIN cairn.agent_team_member m USING(repo,campaign)
- WHERE c.repo=$1 AND m.member=$2 AND m.active AND c.active AND c.sensitivity='local'
- AND EXISTS(SELECT FROM cairn.campaign_role_binding b WHERE (b.repo,b.campaign)=(c.repo,c.campaign) AND b.role_name='documentarian' AND b.binding_active))`, repo, writer.principal).Scan(&local)
-	if err != nil || !local {
-		return false, err
-	}
-	if !dest.AllowLocal {
-		return true, failure("DESTINATION_PROHIBITED", "this session works in a local campaign; this destination cannot keep its workstream checkpoint")
-	}
-	return true, nil
-}
-
 // checkpointEditTx admits an ordinary edit of a registered workstream
 // checkpoint that stays a checkpoint. Such an edit changes the body below the
 // title. The title names the workstream: only the checkpoint operation changes
@@ -672,40 +649,26 @@ func (s *Store) checkpointEditTx(ctx context.Context, tx pgx.Tx, old Record, new
 	if after, _ := checkpointTitle(newBody); after != before {
 		return failure("AUTHORITY_DENIED", "the title of a workstream checkpoint names its workstream; rename it with the checkpoint operation, which checks that no other workstream has the title")
 	}
-	return s.checkpointSensitivityTx(ctx, tx, old.Scope.Repo, old.Sensitivity, dest)
-}
-
-// checkpointSensitivityTx checks an ordinary edit of a registered workstream
-// checkpoint against the writer's local campaign.
-func (s *Store) checkpointSensitivityTx(ctx context.Context, tx pgx.Tx, repo, sensitivity string, dest Destination) error {
-	writer, err := s.resolveWriterTx(ctx, tx, repo, dest)
-	if err != nil {
-		return err
-	}
-	local, err := s.localCampaignTx(ctx, tx, repo, writer, dest)
-	if err == nil && local && sensitivity != "local" {
-		err = failure("DESTINATION_PROHIBITED", "this session works in a local campaign; keep its workstream checkpoint in a local record")
-	}
+	_, err := s.resolveWriterTx(ctx, tx, old.Scope.Repo, dest)
 	return err
 }
 
 type checkpointMatch struct {
-	id, body, sensitivity string
-	version               int
+	id, body string
+	version  int
 }
 
 // findCheckpointTx returns the newest registered checkpoint with this exact
-// title that the destination may know about. localOnly restricts the search
-// to local records. exclude names a record that does not count.
-func findCheckpointTx(ctx context.Context, tx pgx.Tx, repo, title string, allowLocal, localOnly bool, exclude string) (*checkpointMatch, error) {
+// title that the destination may know about. The excluded record may keep its title.
+func findCheckpointTx(ctx context.Context, tx pgx.Tx, repo, title string, allowLocal bool, exclude string) (*checkpointMatch, error) {
 	var found checkpointMatch
-	err := tx.QueryRow(ctx, `SELECT m.record_id::text,m.current_version,v.body,m.sensitivity FROM cairn.workstream_checkpoint w
+	err := tx.QueryRow(ctx, `SELECT m.record_id::text,m.current_version,v.body FROM cairn.workstream_checkpoint w
  JOIN cairn.memory_record m USING(record_id)
  JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=m.current_version
  WHERE w.repo=$1 AND v.repo=$1 AND v.task_id='*' AND v.run_id='*' AND v.kind='note' AND m.class='A' AND m.lifecycle='active'
  AND v.payload_deleted_by IS NULL AND (v.body=$2 OR starts_with(v.body,$2||chr(10)) OR starts_with(v.body,$2||chr(13)))
- AND (m.sensitivity='shareable' OR $3) AND (m.sensitivity='local' OR NOT $4) AND m.record_id::text<>$5
- ORDER BY v.written_at DESC,m.record_id LIMIT 1`, repo, title, allowLocal, localOnly, exclude).Scan(&found.id, &found.version, &found.body, &found.sensitivity)
+ AND (m.sensitivity='shareable' OR $3) AND m.record_id::text<>$4
+ ORDER BY v.written_at DESC,m.record_id LIMIT 1`, repo, title, allowLocal, exclude).Scan(&found.id, &found.version, &found.body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -785,14 +748,8 @@ func (s *Store) SaveWorkstreamCheckpoint(ctx context.Context, req WorkstreamChec
 		if identity == "" {
 			identity = s.channel.Principal
 		}
-		local, err := s.localCampaignTx(ctx, tx, req.Repo, writer, dest)
-		if err != nil {
-			return empty, err
-		}
 		if req.Previous == nil {
-			// A member of a local campaign continues only a local checkpoint. A
-			// destination that cannot read local material never learns of one.
-			match, err := findCheckpointTx(ctx, tx, req.Repo, title, dest.AllowLocal, local, "")
+			match, err := findCheckpointTx(ctx, tx, req.Repo, title, dest.AllowLocal, "")
 			if err != nil {
 				return empty, err
 			}
@@ -801,9 +758,6 @@ func (s *Store) SaveWorkstreamCheckpoint(ctx context.Context, req WorkstreamChec
 					return empty, failure("VERSION_CONFLICT", fmt.Sprintf("workstream already has checkpoint %s version %d; read it and name it as previous", match.id, match.version))
 				}
 				return WorkstreamCheckpoint{Revision: Revision{match.id, match.version}, Unchanged: true}, nil
-			}
-			if local {
-				draft.Sensitivity = "local"
 			}
 			record, err := createRecordTx(ctx, tx, draft)
 			if err != nil {
@@ -831,9 +785,6 @@ func (s *Store) SaveWorkstreamCheckpoint(ctx context.Context, req WorkstreamChec
 		if managed || !old.Scope.repositoryRecall() || !checkpointForm(old.Kind, old.Body) || old.Class != "A" || old.Lifecycle != "active" {
 			return empty, failure("AUTHORITY_DENIED", "previous record is not a workstream checkpoint")
 		}
-		if local && old.Sensitivity != "local" {
-			return empty, failure("DESTINATION_PROHIBITED", "this session works in a local campaign and this checkpoint is shareable; save the workstream without a previous version to continue it in a local record")
-		}
 		// A rename, and the adoption of a note that was not a checkpoint
 		// before, must not put two checkpoints on one title.
 		wasRegistered, err := registeredCheckpointTx(ctx, tx, old.RecordID)
@@ -841,7 +792,7 @@ func (s *Store) SaveWorkstreamCheckpoint(ctx context.Context, req WorkstreamChec
 			return empty, err
 		}
 		if previousTitle, _ := checkpointTitle(old.Body); previousTitle != title || !wasRegistered {
-			other, err := findCheckpointTx(ctx, tx, req.Repo, title, dest.AllowLocal, false, old.RecordID)
+			other, err := findCheckpointTx(ctx, tx, req.Repo, title, dest.AllowLocal, old.RecordID)
 			if err != nil {
 				return empty, err
 			}

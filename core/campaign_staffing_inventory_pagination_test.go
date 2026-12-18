@@ -100,20 +100,18 @@ func TestCampaignStartShareableExcludesLocalSessions(t *testing.T) {
 		t.Fatalf("expected only hosted session %s in shareable preview, got %+v", hostedSess.AgentID, prevShareable.Assignments)
 	}
 
-	// A local start may staff only sessions registered for local delivery.
-	prevLocal, err := chief.PreviewCampaignStartFromStore(ctx, CampaignStartPreviewInput{
-		Repo: repo, Project: "cairn", Workspace: ws, Sensitivity: "local",
-	}, localDest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(prevLocal.Assignments) != 1 || prevLocal.Assignments[0].CandidateID != "session:"+localSess.AgentID {
-		t.Fatalf("expected only local session %s in local preview, got %+v", localSess.AgentID, prevLocal.Assignments)
-	}
-	// Hosted caller requesting local preview is refused.
-	if _, err := chief.PreviewCampaignStartFromStore(ctx, CampaignStartPreviewInput{
-		Repo: repo, Project: "cairn", Workspace: ws, Sensitivity: "local",
-	}, hostedDest); Code(err) != "DESTINATION_PROHIBITED" {
-		t.Fatalf("expected DESTINATION_PROHIBITED for hosted local preview, got %v", err)
+	// The legacy local flag starts an ordinary shareable campaign
+	// (CAIRN-1152): from either destination it staffs only the hosted
+	// session, and the local-visibility session stays out.
+	for _, dest := range []Destination{localDest, hostedDest} {
+		prevLegacy, err := chief.PreviewCampaignStartFromStore(ctx, CampaignStartPreviewInput{
+			Repo: repo, Project: "cairn", Workspace: ws, Sensitivity: "local",
+		}, dest)
+		if err != nil {
+			t.Fatalf("%s preview with the legacy local flag: %v", dest.Name, err)
+		}
+		if len(prevLegacy.Assignments) != 1 || prevLegacy.Assignments[0].CandidateID != "session:"+hostedSess.AgentID {
+			t.Fatalf("%s preview with the legacy local flag: want only hosted session %s, got %+v", dest.Name, hostedSess.AgentID, prevLegacy.Assignments)
+		}
 	}
 }

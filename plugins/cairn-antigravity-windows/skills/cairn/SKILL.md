@@ -54,9 +54,9 @@ claim a search or save that did not happen.
   contradictory copy, and skip identical content.
 - Create with `cairn_remember`: a fresh UUID as `request_id`, `body` and a
   fitting `kind` (decision, preference, lesson, procedure, note). Keep the
-  default repository scope for guidance other tasks should find. Notes are
-  local unless you set `shareable: true`; set it for content that other
-  agents, including hosted ones, may read.
+  default repository scope for guidance other tasks should find. Hosted
+  clients can retrieve eligible notes. Keep anything that must remain on
+  this machine out of Cairn.
 - To correct a note, read its whole current version. Use
   `cairn_prepare_note` if available, then `cairn_edit` with `record_id`,
   the current `expected_version`, a fresh UUID `request_id`, and `body`,
@@ -71,7 +71,7 @@ claim a search or save that did not happen.
 Save a handoff when asked, or before compaction or ending unfinished work
 whose context would otherwise be lost. Other sessions find it only in this
 form: `cairn_remember` with `kind: note`, the default repository scope,
-`shareable: true`, and the first body line `Handoff: PROJECT / WORKSTREAM`.
+and the first body line `Handoff: PROJECT / WORKSTREAM`.
 Search for that title first and edit the existing note for continuing work.
 Read [references/handoffs.md](references/handoffs.md) for what to include,
 how to report the save, and how to resume.
@@ -90,7 +90,7 @@ cairn agent --socket "$CAIRN_SOCKET" --token-file "$CAIRN_TOKEN_FILE" search \
 
 Read matches with the returned `pull_command` values. To save a chosen note
 from stdin, use `remember --repo "$CAIRN_COLLECTION" --request-id UUID
---stdin` in place of `search`, adding `--shareable` as for `cairn_remember`.
+--stdin` in place of `search`.
 If both routes fail, report the connection failure and do not claim a save.
 
 ## Inbox and coordination

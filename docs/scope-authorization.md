@@ -26,12 +26,12 @@ you intend to retain in `pins`; an empty object explicitly removes them all.
 
 The target must contain the old applicability set within the same repository.
 Task/run wildcards, removed context constraints and extended validity intervals
-can expand it. Moving a claim to another task, changing repository or changing
-sensitivity is a different operation. Every request includes `pins`, using `{}`
+can expand it. Moving a claim to another task or repository is a different
+operation. Every request includes `pins`, using `{}`
 to explicitly request no applicability constraints. Omitted pins are refused.
 
 A scope authorization creates a new version with the same content, class,
-sensitivity, declared attribution and support links. The new version's observed
+declared attribution and support links. The new version's observed
 writer is the actual scope issuer. It records a separate current scope
 grant. During the scope change, B/C retain their existing qualification/instruction
 grant as an independent requirement. Both grants must remain live for fresh use; revoking either excludes

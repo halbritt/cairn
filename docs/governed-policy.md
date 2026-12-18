@@ -101,5 +101,5 @@ membership verifies audit metadata, not policy-rule payload commitments. Backup
 and restore retain policy revisions, rollback references and receipt joins.
 
 C waivers and the full unenforceability decision table are not implemented. This
-rule format cannot weaken authority, evidence, sensitivity, destination or
+rule format cannot weaken authority, evidence, destination or
 mandatory runtime gates, authorize broader sharing, or introduce learned ranking.

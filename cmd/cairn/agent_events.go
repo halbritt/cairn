@@ -37,7 +37,7 @@ Retry an uncertain mutation with identical arguments and the same request UUID.
   notice-pending [--agent AGENT] [--state queued|admitted|expired|flushed|restore_fenced] [--limit N]
   inbox next [--agent PRINCIPAL] [--lease-seconds N]
   ack --request-id UUID --lease UUID [--disposition handled|ignored|failed] [--code CODE] DELIVERY_UUID
-  complete --request-id UUID --lease UUID --stdin [--shareable] [--kind note] [--task TASK] [--run RUN] DELIVERY_UUID
+  complete --request-id UUID --lease UUID --stdin [--kind note] [--task TASK] [--run RUN] DELIVERY_UUID
   retry --lease UUID DELIVERY_UUID
   renew --lease UUID [--lease-seconds N] DELIVERY_UUID
   subscribe --request-id UUID --topic TOPIC ([--kinds K1,K2] [--actions A1,A2] [--urgencies U1,U2] [--blockers] [--direct-reports-only | --subtree-only] | --all-events)
@@ -122,7 +122,7 @@ func eventCommand(ctx context.Context, command string, args []string, input io.R
 	afterDelivery := f.String("after-delivery", "", "exclusive delivery UUID")
 	limit := f.Int("limit", 0, "maximum page size")
 	stdin := f.Bool("stdin", false, "read selected result from stdin")
-	shareable := f.Bool("shareable", false, "allow hosted result reads")
+	shareable := f.Bool("shareable", false, "compatibility flag, content is shared within its authorized scope")
 	admissionExpiresAt := f.String("admission-expires-at", "", "expiration instant for unclaimed request admission (RFC3339)")
 	taskDeadline := f.String("task-deadline", "", "execution deadline instant for running request (RFC3339)")
 	requestExpectBy := f.String("expect-by", "", "advisory completion or response deadline for request (RFC3339)")

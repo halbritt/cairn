@@ -163,12 +163,12 @@ func TestMemoryWritesNameTheConversation(t *testing.T) {
 	if saved, refusal = named("cairn_remember", remember("Handoff: test / mcp writer\n\nNext: run the gates."), nil); refusal != "" || saved.Documentarian != nil {
 		t.Fatalf("handoff remember: %+v %s", saved, refusal)
 	}
-	// The default local note is not sent to an editor that reads shareable
-	// material; the tool says how to choose.
-	local := remember("Local detail.")
-	delete(local, "shareable")
-	if _, refusal = named("cairn_remember", local, nil); !strings.Contains(refusal, "DESTINATION_PROHIBITED") || !strings.Contains(refusal, "shareable") {
-		t.Fatalf("local remember: %s", refusal)
+	// A note saved without shareable is stored shareable (CAIRN-1152), so it
+	// is routed to the editor like any other worker note.
+	unmarked := remember("Local detail.")
+	delete(unmarked, "shareable")
+	if saved, refusal = named("cairn_remember", unmarked, nil); refusal != "" || saved.Documentarian == nil {
+		t.Fatalf("remember without shareable: %+v %s", saved, refusal)
 	}
 	// The same workstream is changed, not saved twice: the tool points to cairn_edit.
 	if _, refusal = named("cairn_remember", remember("Handoff: test / mcp writer\n\nSaved again with other text."), nil); !strings.Contains(refusal, "VERSION_CONFLICT") || !strings.Contains(refusal, "cairn_edit") {

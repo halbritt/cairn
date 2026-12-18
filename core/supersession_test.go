@@ -187,6 +187,9 @@ func TestSupersessionRefusalsLeaveTheSourceActive(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if scenario.name == "broader sensitivity" && d.Sensitivity != "shareable" {
+					markLocal(t, writer, a.RecordID)
+				}
 				e := testEvidence(t, op, repo)
 				// Shareable claims require shareable evidence as well.
 				if d.Sensitivity == "shareable" {

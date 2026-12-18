@@ -178,7 +178,7 @@ mutation retries retain their original responses.
 
 [Failure signature search](failure-signature-search.md) uses current, exact-version
 conversion links as optional retrieval hints. The association remains local unless
-the conversion explicitly sets `signature_shareable: true`; hosted delivery still
-requires an eligible shareable lesson. Ordinary note sharing does not publish
-private review associations. Source assessment corrections, reopening and lesson
+the conversion explicitly sets `signature_shareable: true`. Hosted delivery
+still requires an eligible lesson. This review choice is separate from the
+retired note label. Source assessment corrections, reopening and lesson
 edits remove old links from fresh matching. Historical retrieval remains distinct.

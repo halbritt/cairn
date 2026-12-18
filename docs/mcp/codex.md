@@ -56,7 +56,7 @@ codex plugin add cairn-windows@cairn
 
 You can also supply the path to a local checkout or unpacked marketplace that contains both `.agents/plugins/marketplace.json` and `plugins/cairn-codex-windows`. If you previously configured `[mcp_servers.cairn]` manually, save its settings and run `codex mcp remove cairn` after installing the plugin. A manual entry with the same server name can take precedence.
 
-Open a fresh native Codex thread and ask it to use Cairn to find and read a known shareable note. To uninstall the plugin, run `codex plugin remove cairn-windows@cairn`. The marketplace and SSH alias can be reused.
+Open a fresh native Codex thread and ask it to use Cairn to find and read a known note. To uninstall the plugin, run `codex plugin remove cairn-windows@cairn`. The marketplace and SSH alias can be reused.
 
 ## Generate the entry
 

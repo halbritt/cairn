@@ -27,17 +27,19 @@ def check(binary, environment, invoke, settings_path, settings, output):
         for _ in range(2):
             result = invoke('search', dict(query=marker))
             assert result['scope']['task_id'] == task and result['scope']['run_id'].startswith('ses_')
-            assert [n['record_id'] for n in result['index']] == [shared['record_id']]
-            pulled = invoke('pull', result['index'][0]['pull_arguments'])
-            assert pulled['selection']['record']['body'] == shared['body']
+            assert {n['record_id'] for n in result['index']} == {shared['record_id'], private['record_id']}
+            for note in (shared, private):
+                entry = next(e for e in result['index'] if e['record_id'] == note['record_id'])
+                pulled = invoke('pull', entry['pull_arguments'])
+                assert pulled['selection']['record']['body'] == note['body']
             rows.append(result)
         assert rows[0]['scope']['run_id'] != rows[1]['scope']['run_id']
         settings_path.write_text(json.dumps(dict(settings, task_id=task, run_id=run)))
         request = dict(query=marker, request_id=str(uuid.uuid4()))
         fixed = invoke('search', request)
         assert fixed['scope'] == dict(repo=settings['repo'], task_id=task, run_id=run)
-        assert {n['record_id'] for n in fixed['index']} == {shared['record_id'], run_note['record_id']}
-        assert not {foreign['record_id'], private['record_id']} & {n['record_id'] for n in fixed['index']}
+        assert {n['record_id'] for n in fixed['index']} == {shared['record_id'], private['record_id'], run_note['record_id']}
+        assert foreign['record_id'] not in {n['record_id'] for n in fixed['index']}
         retry = invoke('search', request)
         assert retry['receipt_id'] == fixed['receipt_id'] and retry['source_seal'] == fixed['source_seal']
         settings_path.write_text(json.dumps(dict(settings, task_id='unrelated task')))
@@ -89,13 +91,13 @@ def check_capture(binary, environment, invoke, settings_path, settings, output):
         assert invoke('remember', run_request) == run_note
         local_note = invoke('remember', dict(request_id=str(uuid.uuid4()), body=marker, scope='task'))
         local = operator(binary, environment, 'get', record_id=local_note['record_id'])
-        assert local['sensitivity'] == 'local' and local['class'] == 'A'
+        assert local['sensitivity'] == 'shareable' and local['class'] == 'A'
         assert local['observed_writer'] == 'agent:hosted-capture' and local['witness'] == 'testimony'
         assert not local.get('pins'), local
         both = invoke('search', dict(query=marker))
-        assert {e['record_id'] for e in both['index']} == {saved['record_id'], run_note['record_id']}, both
+        assert {e['record_id'] for e in both['index']} == {saved['record_id'], run_note['record_id'], local_note['record_id']}, both
         settings_path.write_text(json.dumps(dict(settings, task_id=task, run_id='next run')))
-        assert [e['record_id'] for e in invoke('search', dict(query=marker))['index']] == [saved['record_id']]
+        assert {e['record_id'] for e in invoke('search', dict(query=marker))['index']} == {saved['record_id'], local_note['record_id']}
         invoke('remember', run_request, 'IDEMPOTENCY_CONFLICT')
         for value in ('', '*', 'session'):
             invoke('remember', dict(request, scope=value), 'INVALID_REQUEST')
@@ -127,7 +129,7 @@ def check_capture(binary, environment, invoke, settings_path, settings, output):
         assert {e['record_id'] for e in invoke('search', dict(query=marker))['index']} == repository_ids
         output.write_text(json.dumps(dict(task_capture_retrieved_in_fresh_session=True,
             other_task_excluded=True, changed_task_retry_refused=True, run_capture_and_retry_verified=True,
-            default_and_explicit_repository_capture_preserved=True, private_capture_excluded=True,
+            default_and_explicit_repository_capture_preserved=True, unflagged_capture_included=True,
             native_capture_scope=native_scope, native_sessions_are_not_independent_model_tasks=True), indent=2)+'\n')
     finally:
         settings_path.write_text(json.dumps(settings))

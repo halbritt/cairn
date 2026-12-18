@@ -183,6 +183,7 @@ func TestHostedReplaceRefusesLocalReplayAndForgottenNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, op, note.RecordID)
 	text := "corrected"
 	req := ReplaceRequest{uuid.NewString(), note.RecordID, 1, draft.Scope.Repo, "private", &text}
 	if _, err := op.Replace(ctx, req); err != nil {

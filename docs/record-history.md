@@ -116,8 +116,7 @@ Historical inspection does not replace current search/pull before an edit.
 
 ## Access and meaning
 
-Current repository authorization and sensitivity govern the history read. A
-hosted profile cannot inspect a local-only record, even when it knows the UUID.
+Current repository authorization governs the history read.
 The profile supplies the destination; request JSON cannot override it. Each
 returned version must belong to the same authorized repository. Tombstoned records
 return `PAYLOAD_UNAVAILABLE`. An excluded older payload is listed as unavailable
@@ -172,7 +171,7 @@ Guarantees and constraints:
   supersession, conflict, or replacement lookups, and leaves the current-only
   browser untouched.
 - **Uniform refusal for settled access decisions.** Forgotten records, excluded or
-  missing sides, wrong repositories, hosted requests against local records,
+  missing sides, wrong repositories,
   cross-repository version mismatches, and UUID-scoped coordination envelopes
   (`coordination/<UUID>` or `coordination-result/<UUID>`) fail with one uniform
   `NOT_FOUND` (`"version pair unavailable"`) without leaking any body, digest,

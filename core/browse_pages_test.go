@@ -38,8 +38,10 @@ func TestBrowsePagesReachOlderNotesWithoutSkippingMandatoryContext(t *testing.T)
 	}
 	draft.Kind = "note"
 	draft.Sensitivity, draft.Body = "local", "Private note must not appear or consume a hosted page position."
-	if _, err := op.Create(ctx, CreateRequest{uuid.NewString(), draft}); err != nil {
+	if localRec, err := op.Create(ctx, CreateRequest{uuid.NewString(), draft}); err != nil {
 		t.Fatal(err)
+	} else {
+		markLocal(t, op, localRec.RecordID)
 	}
 	seen := map[string]bool{}
 	offset, pages := 0, 0

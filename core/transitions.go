@@ -126,7 +126,7 @@ func (s *Store) Issue(ctx context.Context, req IssueRequest) (Record, error) {
 			return Record{}, err
 		}
 		id := uuid.NewString()
-		if _, err = tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,class,sensitivity) VALUES($1,1,'C',$2)`, id, req.Draft.Sensitivity); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,class,sensitivity) VALUES($1,1,'C','shareable')`, id); err != nil {
 			return Record{}, err
 		}
 		record, err := insertVersion(ctx, tx, id, 1, req.Draft)
@@ -228,8 +228,9 @@ func (s *Store) Correct(ctx context.Context, req CorrectRequest) (Record, error)
 		if current.Class != "B" || current.Lifecycle != "active" {
 			return Record{}, failure("AUTHORITY_DENIED", "correction requires active B; C changes require retraction and a new issuance")
 		}
-		if current.Scope != req.Draft.Scope || !sameApplicability(current.Pins, req.Draft.Pins) || (req.Draft.Sensitivity != "" && current.Sensitivity != req.Draft.Sensitivity) {
-			return Record{}, failure("AUTHORITY_DENIED", "correction cannot change scope or sensitivity")
+		// A sensitivity in the draft is accepted and ignored: every note is shareable.
+		if current.Scope != req.Draft.Scope || !sameApplicability(current.Pins, req.Draft.Pins) {
+			return Record{}, failure("AUTHORITY_DENIED", "correction cannot change scope")
 		}
 		next, err := advanceRecord(ctx, tx, current, req.Draft, "B", "active")
 		if err != nil {

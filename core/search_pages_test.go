@@ -46,8 +46,10 @@ func checkSearchPages(t *testing.T, semantic bool) {
 	}
 	draft.Kind = "note"
 	draft.Sensitivity, draft.Body = "local", "Private procedure must not appear or consume a hosted page position."
-	if _, err := op.Create(ctx, CreateRequest{uuid.NewString(), draft}); err != nil {
+	if localRec, err := op.Create(ctx, CreateRequest{uuid.NewString(), draft}); err != nil {
 		t.Fatal(err)
+	} else {
+		markLocal(t, op, localRec.RecordID)
 	}
 	draft.Sensitivity = "shareable"
 	draft.Pins = &Applicability{TaskPhase: "implementation"}

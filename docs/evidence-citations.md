@@ -36,7 +36,7 @@ The native tools use already captured sources; source capture remains a separate
 CLI/API operation.
 
 Citation updates create a new retained note version, preserving its body, scope,
-pins, relations, sensitivity and attribution fields. The authenticated editor is
+pins, relations and attribution fields. The authenticated editor is
 stamped as its writer. The supplied list replaces the current references; an
 explicit `[]` clears them. A missing or null list refuses. Earlier versions keep
 their references. Ordinary text and full-draft edits preserve existing citations,
@@ -50,8 +50,7 @@ refuses. A version conflict needs a fresh pull and reconciliation. Source captur
 and note citation are separate transactions: a failed citation leaves the captured
 object available for a corrected request.
 
-Sources must verify, belong to the same repository and satisfy the note's
-sensitivity. Shareable notes cannot cite local-only sources. A fresh search and
+Sources must verify and belong to the same repository. A fresh search and
 body pull return citation metadata in `selection.evidence`; use the original
 handle with `cairn_pull_evidence` to inspect an exact source or passage. Older
 handles become stale after citation changes. Evidence status, pull budgets,
@@ -100,8 +99,8 @@ caching a successful request. Identical successful retries retain their result;
 changed citation intent needs a new request UUID.
 
 New references retain a full-source digest even when the caller uses the existing
-`evidence_ids` form. The source must verify, match the claim's repository and meet
-its sensitivity requirements at linking time. These references have the existing
+`evidence_ids` form. The source must verify and match the claim's repository.
+These references have the existing
 `supports` relation; no new evidence sufficiency or qualification policy is added.
 Authorized scope expansion carries the same passages into the new claim version.
 Correction supplies its own replacement support, preserving the earlier version.

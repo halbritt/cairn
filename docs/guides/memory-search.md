@@ -76,7 +76,7 @@ version, eligibility, and destination again when it returns a body.
 | `already_delivered: true` | The client recognized an earlier delivery in this session. Use the body already in context, or request a fresh read with a new pull UUID and `force: true` in the JSON. |
 | `STALE_HANDLE` after an edit or expiry | Search again and use the new pull arguments. If retrying the old search gives `STALE_PACKAGE`, use a fresh search request UUID. |
 | `BUDGET_REFUSED` or no expansion room remains | Start a new search sized for the complete source and its envelope. For a narrow question about an ordinary note, a [byte span](../note-span-openings.md) can fit within remaining room. Use a new pull UUID for a different span. |
-| Empty index | Check the collection, task/run labels, kind filters, and context. Broaden the query or browse. A hosted profile cannot see local-only notes. Eligible matches can also be omitted by the budget. |
+| Empty index | Check the collection, task/run labels, kind filters, and context. Broaden the query or browse. Eligible matches can also be omitted by the budget. |
 
 Required instructions and marked competing positions need whole reads. A
 preview, byte span, or source opening can omit applicability conditions and

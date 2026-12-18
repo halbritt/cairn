@@ -381,6 +381,7 @@ func TestDeliveryDiagnosisWithholdsLocalOnlyObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, f.sender, private.RecordID)
 	privateEvent, err := f.sender.PublishEvent(ctx, PublishEventRequest{RequestID: uuid.NewString(), Kind: "request", Ref: RecordVersionRef{private.RecordID, private.Version}, Destination: EventDestination{Type: "agent", Name: f.agent.Inbox}}, local)
 	if err != nil {
 		t.Fatal(err)

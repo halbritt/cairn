@@ -45,9 +45,8 @@ install -m 0755 bin/cairn "$HOME/.local/bin/cairn"
 
 Create an agent profile, then start the API. `cairn profile create` writes the
 token to an owner-only file under `CAIRN_HOME/event-profiles/` and records only
-its digest in `identities.json`. The destination defaults to `hosted`, which
-excludes local-only bodies; use `--destination local` for a client that may also
-read eligible local content (see [configuration](configuration.md)). See the
+its digest in `identities.json`. The destination defaults to `hosted`. See
+[configuration](configuration.md) for client privileges and the
 [profile recipe](../quickstart.md#create-an-agent-profile).
 
 ```sh
@@ -118,7 +117,7 @@ the selected state directory. Use `--socket PATH` if the service uses a custom
 socket. Use `--token-file FILE` for a credential stored elsewhere.
 
 `cairn version` reports the executable; `cairn agent ... version` reports the
-server. Search and pull a known shareable note through a hosted profile to check
+server. Search and pull a known note through a hosted profile to check
 the intended delivery path. See [build identity](../build-identity.md).
 
 ## Add optional services

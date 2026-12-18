@@ -83,7 +83,7 @@ The plugin expects an SSH alias named `cairn-mcp`. Use a dedicated key. If one i
 
    For a local installation, replace `halbritt/cairn` with the path to a checkout or unpacked marketplace that contains both `.claude-plugin/marketplace.json` and `plugins/cairn-windows`. Keep that directory for subsequent updates.
 
-Start a fresh native Claude Code session. In `/mcp`, check that `plugin:cairn-windows:cairn` is connected. Ask `/cairn-windows:cairn` to find and read a known shareable note. If a previous setup also registered `cairn` manually, verify the plugin first, then remove that older entry using `claude mcp remove cairn --scope user` if it was user-scoped.
+Start a fresh native Claude Code session. In `/mcp`, check that `plugin:cairn-windows:cairn` is connected. Ask `/cairn-windows:cairn` to find and read a known note. If a previous setup also registered `cairn` manually, verify the plugin first, then remove that older entry using `claude mcp remove cairn --scope user` if it was user-scoped.
 
 Disable the plugin with `claude plugin disable cairn-windows@cairn --scope user`. To revoke new SSH connections with this key, remove its forced-command line from the SSH host's `authorized_keys`.
 

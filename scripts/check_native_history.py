@@ -41,10 +41,17 @@ def check(invoke, large_record_id=None):
         invoke('history', dict(record_id=record_id, **fields), 'INVALID_REQUEST')
     invoke('edit', dict(request_id=str(uuid.uuid4()), record_id=record_id,
                         expected_version=1, body='Historical version cannot overwrite current wording'), 'VERSION_CONFLICT')
-    private = invoke('remember', dict(request_id=str(uuid.uuid4()), body=marker + ': private'))
+    unflagged = invoke('remember', dict(request_id=str(uuid.uuid4()), body=marker + ': unflagged'))
     for fields in ({}, {'version': 1}, {'version': 1, 'span': {'offset': 0, 'length': 1}},
                    {'version': 1, 'available_tokens': 160000, 'memory_budget_bytes': 150000}):
-        invoke('history', dict(record_id=private['record_id'], **fields), 'NOT_FOUND')
+        version = invoke('history', dict(record_id=unflagged['record_id'], **fields))['versions'][0]
+        assert version['version'] == 1
+        if 'span' in fields:
+            assert version['span']['body'] == marker[0]
+        elif 'version' in fields:
+            assert version['body'] == marker + ': unflagged'
+        else:
+            assert 'body' not in version
     if large_record_id is None:
         large_record_id = invoke('remember', dict(request_id=str(uuid.uuid4()), body='z' * 65536, shareable=True))['record_id']
     assert invoke('history', dict(record_id=large_record_id))['versions'][0]['body_bytes'] == 65536

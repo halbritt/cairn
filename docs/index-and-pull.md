@@ -111,8 +111,7 @@ when a note might be mislabelled. They do not establish authority.
 Required instructions and all eligibility, privacy and budget checks still apply.
 Filtering happens before ranking and paging; excluded kinds do not consume browse
 positions or reach the semantic worker. Keep the same kinds across page requests.
-Only destination-eligible omissions contribute to `KIND_FILTERED`; hosted
-results expose no local-only record identifiers or counts. Filtered requests use
+Only eligible omissions contribute to `KIND_FILTERED`. Filtered requests use
 semantic format v9 and retain their labels for retries and historical
 reconstruction; unfiltered requests keep their normal formats and request
 identities.
@@ -308,10 +307,7 @@ A larger scope does not refuse. The search evaluates every privileged note
 may see, then fills the rest of the 15,000 with the ordinary notes that the
 destination may see: notes of the task and run first, then the most recently
 written. `omitted.SCAN_LIMIT` counts the visible ordinary notes that were not
-evaluated. The key is present only when that count is above zero. Notes that a
-hosted destination may not see take no room, are not counted and do not change
-its result. A hosted search still evaluates local required instructions, so one
-that applies refuses with `POLICY_UNENFORCEABLE` as in a smaller scope.
+evaluated. The key is present only when that count is above zero.
 
 Some notes outside the window are evaluated as well:
 
@@ -327,11 +323,9 @@ Some notes outside the window are evaluated as well:
   exact references and returned notes come first, so unrelated conflicts cannot
   use up the allowance before them.
 
-A hosted search that names a local note by record ID therefore evaluates the
-same notes as one that names an unknown ID.
-
-Word rarity, search by meaning, failure-signature matches and page offsets use
-only the evaluated notes. The search refuses with `BUDGET_REFUSED` only when the
+For filtered lexical searches the IDF population also counts `SQL_NONMATCH`
+notes. Search by meaning, failure-signature matches and page offsets use
+only evaluated candidates. The search refuses with `BUDGET_REFUSED` only when the
 scope holds more than 15,000 privileged notes that the destination may see. A
 hosted search refuses with `POLICY_UNENFORCEABLE` when the scope holds more than
 15,000 local required instructions, because it cannot evaluate them all.
@@ -467,8 +461,7 @@ its `evidence_id` and `sha256` from the selection's evidence metadata:
 The response identifies the record/version and returns `evidence` with its exact
 captured body, expected/actual digests, witness and check state. Non-UTF-8 bytes
 use `body_base64`. Evidence must belong to that exact current record version and
-repository, match the expected digest, remain resolvable, and permit the configured
-destination. A shareable record does not override local evidence sensitivity.
+repository, match the expected digest and remain resolvable.
 Unavailable/divergent objects refuse; no external file or locator is opened.
 The expected digest also binds retries if an object's body and stored digest
 change together.

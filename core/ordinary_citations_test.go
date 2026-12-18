@@ -87,6 +87,9 @@ func TestOrdinaryCitationRefusalsAndClearingPreserveHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if sensitivity == "local" {
+			markLocalEvidence(t, op, e.ID)
+		}
 		return e
 	}
 	e, local, outside := capture(repo, "shareable"), capture(repo, "local"), capture(uuid.NewString(), "shareable")

@@ -33,8 +33,8 @@ cairn mcp \
 
 In a JSON or TOML argument array, supply expanded absolute paths for the
 executable, socket, and token file. Keep the token bytes in the file. The
-profile controls the authenticated identity, collection access, and whether
-local-only notes are eligible. Task and run labels group retrievals.
+profile controls authenticated identity, collection access and destination.
+Task and run labels group retrievals.
 Start a fresh client session after changing its configuration.
 
 For clients that load agent skills, [install the Cairn skills](../day-one.md#give-your-agent-the-skills)
@@ -50,7 +50,7 @@ to guide memory use and delegation. Campaign tools require `--messaging`.
    With the [quickstart sample](../quickstart.md#save-and-find-a-note), use
    `{"query":"Cairn quickstart sample"}`. Pass the matching preview's complete
    `pull_arguments` to `cairn_pull`. Check the returned full body against
-   what you expected. A hosted profile needs a shareable note for this check.
+   what you expected.
 3. To verify writes, first point the client at the disposable quickstart store
    and repeat the read check there. Call `cairn_remember` with the example
    arguments below, replacing `NEW_UUID` with a fresh UUID. Check the returned
@@ -62,8 +62,7 @@ to guide memory use and delegation. Campaign tools require `--messaging`.
 {
   "request_id": "NEW_UUID",
   "body": "Cairn client check sample: verify a write in the disposable store.",
-  "kind": "note",
-  "shareable": true
+  "kind": "note"
 }
 ```
 

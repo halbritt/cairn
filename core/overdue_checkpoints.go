@@ -1107,7 +1107,7 @@ func (s *Store) revalidateAndEmitOverdueBatchesTx(ctx context.Context, tx pgx.Tx
 			_ = nested.Rollback(ctx)
 			return nil, err
 		}
-		tag, err := nested.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1::uuid,1,$2) ON CONFLICT (record_id) DO NOTHING`, noticeRecordID, k.sensitivity)
+		tag, err := nested.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1::uuid,1,'shareable') ON CONFLICT (record_id) DO NOTHING`, noticeRecordID)
 		if err == nil && tag.RowsAffected() > 0 {
 			_, err = insertVersion(ctx, nested, noticeRecordID, 1, draft)
 		}

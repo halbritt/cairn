@@ -257,7 +257,7 @@ try:
                               env=env, capture_output=True, text=True, check=True)
     document = json.loads(captured.stdout)['data']
     fingerprint = json.loads(document['body'])
-    assert document['sensitivity'] == 'local'
+    assert document['sensitivity'] == 'shareable'  # CAIRN-1152: evidence is always shareable
     assert fingerprint['receipt_id'] == observed['receipt_id'] and fingerprint['outcome_id'] == observed['outcome_id']
     assert fingerprint['files'] == [dict(label='build-output', bytes=len(artifact_body), sha256=hashlib.sha256(artifact_body).hexdigest())]
     assert 'BINARY-ARTIFACT-' not in document['body'] and 'artifact-output.bin' not in document['body'] and str(root) not in document['body']

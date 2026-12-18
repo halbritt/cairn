@@ -6,7 +6,7 @@ cited by a record. Capture is separate from creating or qualifying a claim.
 
 Explicit evidence capture accepts up to 1 MiB of decoded source bytes.
 `cairn agent evidence` reads an `EvidenceRequest` JSON object from stdin with
-`request_id`, `repo`, `source`, optional `sensitivity` (default `local`), and
+`request_id`, `repo`, `source`, and
 one nonempty source representation: UTF-8 text in `body` or arbitrary bytes in
 `body_base64`.
 Use an existing provisioned profile and choose the source deliberately. The
@@ -23,9 +23,8 @@ cairn agent --token-file "$HOME/.local/share/cairn/hosted-agent.token" evidence 
   --request-id d5f3a8c5-ea2c-45aa-a392-1585fdd9fd99
 ```
 
-Choose an actual file, source label and fresh request UUID. Add `--shareable`
-only when the selected contents are suitable for hosted delivery; the default is
-`local`. The operator equivalent is `cairn capture-evidence` with the same flags.
+Choose a file suitable for hosted delivery, a source label and a fresh request
+UUID. The operator equivalent is `cairn capture-evidence` with the same flags.
 Repository defaults to the current directory; use the canonical repository identity
 when working in a worktree. The source label is required. Cairn does not insert
 the input path into the retained label or API request; a label or source contents
@@ -64,7 +63,7 @@ arbitrary binary as UTF-8 or put replacement characters into `body`. An example
 request capturing the three bytes `00 ff fe` is:
 
 ```json
-{"request_id":"d5f3a8c5-ea2c-45aa-a392-1585fdd9fd99","repo":"/path/to/repo","body_base64":"AP/+","source":"explicitly selected binary source","sensitivity":"local"}
+{"request_id":"d5f3a8c5-ea2c-45aa-a392-1585fdd9fd99","repo":"/path/to/repo","body_base64":"AP/+","source":"explicitly selected binary source"}
 ```
 
 Choose an actual repository, source label and fresh request UUID; submit through

@@ -10,8 +10,7 @@ Broadening retains relation restrictions: a dependent cannot outgrow the exact
 source versions it continues to cite.
 
 A referencing version cannot broaden the target version's repository/task/run
-scope, declared applicability or current sensitivity. These checks use the stored
-sensitivity even when an edit omits that field. New links can refer to retained
+scope or declared applicability. New links can refer to retained
 historical versions; they do not pretend those versions are current. Later edits
 preserve earlier links, and historical recompilation restores the original set.
 

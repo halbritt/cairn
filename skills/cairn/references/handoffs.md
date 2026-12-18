@@ -8,8 +8,8 @@ continue unfinished work. It needs only the memory tools.
 Save it with `cairn_remember` in this form, or other sessions will not find
 it as a handoff:
 
-- `kind: note`, and the default repository scope;
-- `shareable: true`, unless the user wants it kept on this machine;
+- `kind: note` and the default repository scope,
+- only content suitable for hosted delivery, even on a local profile,
 - a body whose first line is a stable, searchable title such as
   `Handoff: PROJECT / WORKSTREAM`. Name the project and workstream, not
   "latest handoff".

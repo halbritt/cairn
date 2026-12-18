@@ -38,13 +38,13 @@ not-yet-provisioned principal is valid and retains its delivery.
 All operations name one collection repository (defaulted from the authenticated
 profile). This is the collection identity, independent of the working directory.
 Topics do not introduce additional project security boundaries. Existing
-repository and local/shareable restrictions apply, including metadata delivery.
+repository and recipient restrictions apply, including metadata delivery.
 
 Every event has an immutable UUID, commit-ordered collection position, publisher,
 store timestamp, kind, exact `(record_id, version)`, destination, and optional
 causation/correlation UUIDs. The source version must exist and be readable by the
-publisher at publication. Only active records can initiate a new event. Its
-sensitivity is retained. A causal parent must be visible to the publisher in the
+publisher at publication. Only active records can initiate a new event.
+A causal parent must be visible to the publisher in the
 same collection. Correlation is a grouping label, not proof of causality.
 
 The event identifies the version that prompted it. Consumers inspect that exact
@@ -128,7 +128,7 @@ journal="$HOME/.local/share/cairn/send-journals/assignment-001.json"
 cairn agent --token-file "$token_file" \
   --agent-id "$sender_agent_id" --execution-id "$sender_execution_id" \
   send --journal "$journal" --repo "$collection" --stdin --kind request \
-  --shareable --to "$recipient_principal" < assignment.txt
+  --to "$recipient_principal" < assignment.txt
 ```
 
 Choose a new journal path for each intended send and retain it for retries.
@@ -167,7 +167,7 @@ session IDs. With those variables set, the sequence is:
 ```sh
 cairn agent --token-file "$token_file" remember \
   --request-id "$source_request_id" --repo "$collection" \
-  --task "coordination/$publication_id" --run '*' --kind note --shareable \
+  --task "coordination/$publication_id" --run '*' --kind note \
   --stdin < assignment.txt > assignment-source.json
 ```
 
@@ -195,8 +195,8 @@ Task scope narrows lexical and semantic search eligibility. Searches in another
 task omit the assignment, while a matching task can discover it alongside
 repository-scoped guidance. It is **not an access-control boundary**: an otherwise
 authorized recipient reads the exact event reference through History even when
-its current search task differs. Repository authorization, local/shareable
-privacy and forgetting still apply. Later edits do not retarget an existing
+its current search task differs. Repository authorization and forgetting
+still apply. Later edits do not retarget an existing
 event to the newest version, and historical text is not current authority.
 
 This recipe does not retroactively rescope old repository-wide assignments.
@@ -292,8 +292,8 @@ operations. Retrying with different result text or reply intent refuses.
 next position. Callers see their addressed events and their publications; a
 topic filter further narrows that set. It does not give late subscribers old
 messages. Status inspection shows a caller's own delivery or, for the publisher,
-its recipients' reported dispositions and result references. Local content is
-excluded from hosted callers. Lists return at most 100 entries.
+its recipients' reported dispositions and result references. Lists return at
+most 100 entries.
 
 An API restart uses existing PostgreSQL state, preserving subscriptions,
 unacknowledged deliveries, lease deadlines, consumption and request retries.
@@ -328,8 +328,7 @@ systemctl --user restart cairn-api.service
 ```
 
 The command records only the token's digest in `identities.json`. The
-destination defaults to `hosted`, which excludes local-only bodies; pass
-`--destination local` for a client that may also read eligible local content
+destination defaults to `hosted`. Choose the profile that matches the client
 (see [configuration](operator/configuration.md)). Rerunning it for an existing
 matching profile confirms that profile without changing it; an existing identity
 with a different collection or destination is refused. Restart the API so it
@@ -346,7 +345,7 @@ cairn publish --request-id UUID --to PRINCIPAL --kind request --version N RECORD
 cairn publish --request-id UUID --topic TOPIC --kind update --version N RECORD_UUID
 cairn inbox next [--agent PRINCIPAL] [--lease-seconds N]
 cairn ack --request-id UUID --lease UUID DELIVERY_UUID
-cairn complete --request-id UUID --lease UUID --shareable --stdin DELIVERY_UUID
+cairn complete --request-id UUID --lease UUID --stdin DELIVERY_UUID
 cairn retry --lease UUID DELIVERY_UUID
 cairn renew --lease UUID [--lease-seconds N] DELIVERY_UUID
 cairn subscribe --request-id UUID --topic TOPIC
@@ -364,7 +363,7 @@ search scope. When you omit both flags, the result is saved under task
 out of searches for other tasks. When you supply only one flag, the other label
 defaults to `*`. Labels must be nonblank, at most 256 UTF-8 bytes, and contain
 no NUL. They are exact search labels, not ACLs, inbox identities, or proof of
-task completion. Existing recipient, authentication and sensitivity checks
+task completion. Existing recipient and authentication checks
 still apply. Keep the same request UUID **and all arguments, including scope
 and result text**, on an uncertain retry. Select reusable guidance separately
 for repository-wide memory rather than widening a one-off result solely to make
@@ -411,8 +410,7 @@ and API `event-publish`). Publishers may also attach `--supersedes TOPIC` and
 `--expect-next-by RFC3339` on notices. Requests and responses reject notice intent
 fields, and `--action none` cannot combine with `--blocker` or urgent wake
 policy. When a new notice has the same authenticated publisher and
-`supersedes` topic key (and does not cross from `local` to `shareable`
-sensitivity), the store settles older `pending` deliveries for matching
+`supersedes` topic key, the store settles older `pending` deliveries for matching
 recipients as `ignored` with `code: "superseded"` and `superseded_by` pointing
 to the new event UUID (and marks queued organic notices `unavailable` with
 `unavailable_reason: "superseded"`); `leased` items and items held by an active

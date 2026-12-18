@@ -124,7 +124,7 @@ Retrieval hints (writer-supplied): repeated camera imports; duplicate image clea
 Use a few concrete phrases, at most about five. This is an optional authoring
 convention, not a new field, parser or server limit. Keep the substantive
 guidance, prerequisites, exclusions and verification context in the main prose.
-Do not add unrelated keywords, private vocabulary to a shareable note, or phrases
+Do not add unrelated keywords, private vocabulary to a note, or phrases
 merely to fill a quota. Existing whole-body limits apply.
 
 The phrases are ordinary body text. They can affect lexical and semantic
@@ -135,7 +135,7 @@ it entirely; pull and check the substantive guidance before relying on it.
 
 Save and revise hints through the existing body operations. Full body replacement
 removes any omitted hints; correct or remove stale phrases instead of appending
-contradictory lists. Hints share the note's version history and sensitivity.
+contradictory lists. Hints share the note's version history and scope.
 Earlier versions and retained receipts keep their original bytes. There is no
 background enrichment or collection-wide backfill of existing notes.
 
@@ -174,7 +174,7 @@ when the server starts; `cairn serve` keeps binding disabled when unset or `""`,
 deployments can enable it via systemd drop-in after readers and relays are upgraded, noting the
 [irreversible downgrade floor](note-span-openings.md#disabling-versus-downgrading)). Use `destination: hosted` for a
 profile whose retrieved context goes to a remote model. Hosted profiles cannot
-read local record bodies or protected usage reports. As with the operator CLI,
+read protected usage reports. As with the operator CLI,
 this is a cooperative local trust boundary; it does not isolate hostile processes
 sharing the same Unix account.
 
@@ -218,7 +218,7 @@ Encoded JSON limits are 512 KiB for ordinary `create`, `edit`, `revise`, `append
 accommodate the existing 64 KiB decoded note and 1 MiB decoded evidence limits,
 including JSON escaping and metadata. They do not increase stored source sizes
 or retrieval budgets. The agent CLI, API client and server share these limits;
-the store still validates size, repository and sensitivity. `agent remember`
+the store still validates size and repository. `agent remember`
 uses `create`; native capture/edit tools use these same operations. Trusted local
 JSON `create`, `edit`, `revise` and `append` also accept 512 KiB envelopes;
 `replace` and `set-sections` accept 1 MiB envelopes.
@@ -230,7 +230,7 @@ write or retry reservation.
 With a provisioned agent token, save text without constructing a `create` request:
 
 ```sh
-cairn agent --profile agent remember --kind lesson --shareable 'Run make test-integration for storage changes.'
+cairn agent --profile agent remember --kind lesson 'Run make test-integration for storage changes.'
 ```
 
 `remember` is a client command that calls the existing `/v1/create` endpoint.
@@ -245,7 +245,7 @@ Both `cairn remember` and `cairn agent remember` accept the same note options:
 | `--repo REPO` | Current working directory; must match the agent's provisioned repository. |
 | `--task TASK`, `--run RUN` | `*`, so the note can apply to later tasks/runs in that repository. |
 | `--kind KIND` | `note`; ordinary kinds include `lesson`, `procedure`, `decision`, and `preference`. |
-| `--shareable` | Omitted: local-only. Explicit: eligible for hosted delivery. |
+| `--shareable` | Accepted for compatibility. The flag has no effect on access. |
 | `--request-id UUID` | A fresh UUID per invocation unless supplied. |
 | `--stdin` | Read note text from standard input, preserving line breaks. Cannot be combined with note arguments. |
 
@@ -254,7 +254,7 @@ reuse it with the same options and text:
 
 ```sh
 capture_request="$(python3 -c 'import uuid; print(uuid.uuid4())')"
-cairn agent --profile agent remember --shareable --request-id "$capture_request" 'Check integration before shipping storage changes.'
+cairn agent --profile agent remember --request-id "$capture_request" 'Check integration before shipping storage changes.'
 ```
 
 Repeating the second command returns the same record. Changing its text or scope
@@ -276,9 +276,8 @@ hyphen can follow `--`, as in `cairn agent --profile agent remember -- '-literal
 No directory scan, implicit stdin capture, or automatic shareability is added.
 
 Use a profile configured with `destination: hosted` when the retrieved material
-will enter a hosted model. Passing `--shareable` on a write does not change the
-profile's read destination. An ordinary hosted agent can save a note and later
-search/pull another writer's shareable note within the same authorized repository.
+will enter a hosted model. Both hosted and local profiles can save and
+retrieve eligible notes within their authorized repositories.
 
 ## API operations
 
@@ -496,7 +495,7 @@ return the request ID. The old body is not echoed. Exact retries return the
 original revision even after later edits, without adding the suffix twice.
 A changed suffix under the same request UUID conflicts. A stale expected version
 requires a fresh read and reconciliation. Concurrent edits cannot silently replace
-one another. Only active ordinary A records can be appended to; scope, sensitivity
+one another. Only active ordinary A records can be appended to. Scope
 and authority remain unchanged. Citations are retained, including degraded ones;
 an appended sentence does not acquire verified support from that preservation.
 

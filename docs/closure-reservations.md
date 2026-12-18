@@ -74,11 +74,10 @@ cairn closures --token-file PROFILE --repo COLLECTION --state reserved --limit 5
 cairn closures --token-file PROFILE --repo COLLECTION --obligation request_reply --after-reservation RESERVATION_UUID
 ```
 
-An agent sees only reservations whose recipient is its own inbox, and only
-those its destination may read: a local-only request or wait is hidden from a
-hosted profile. The consumed reply's event and delivery IDs are withheld when
-that reply is too private, or when its exact source version was deleted or
-forgotten; `consumed_redacted` is then `true`.
+An agent sees only reservations addressed to its own inbox. If the consumed
+reply is unavailable, for example because its exact source version was
+deleted or forgotten, the event and delivery IDs are withheld and
+`consumed_redacted` is `true`.
 
 `counts` are absent, not zero, with `reason: unreconciled` until an operator has
 completed reconciliation for the current restore generation. Before that,
@@ -120,8 +119,7 @@ printf '%s\n' '{"request_id":"UUID","repo":"COLLECTION","reason":"publisher reti
 printf '%s\n' '{"request_id":"UUID","repo":"COLLECTION","limit":500}' | cairn event-closure-reconcile
 ```
 
-The collection view counts every obligation in the collection, regardless of
-sensitivity, and reports `legacy_unreserved`.
+The collection view counts all obligations and reports `legacy_unreserved`.
 
 `event-closure-reconcile` runs one bounded batch under the collection insertion
 lock. Each step changes at most `limit` rows (default 500, at most 5000):

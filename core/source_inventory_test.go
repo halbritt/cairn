@@ -70,6 +70,7 @@ func TestSourceInventoryRetainListDropAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, profile, localRecord.RecordID)
 	if _, err := one.RetainSource(ctx, RetainSourceRequest{RequestID: uuid.NewString(), Ref: RecordVersionRef{localRecord.RecordID, 1}, Purpose: "local dependence"}, dest); err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +198,9 @@ func TestSourceInventoryRecordsOnlyVerifiedEmissions(t *testing.T) {
 		record, err := profile.Create(ctx, CreateRequest{RequestID: uuid.NewString(), Draft: draft})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if sensitivity == "local" {
+			markLocal(t, profile, record.RecordID)
 		}
 		return record
 	}

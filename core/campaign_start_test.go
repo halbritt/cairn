@@ -311,6 +311,23 @@ func TestCampaignStartAcceptEnrollsRosterAndReportsToChief(t *testing.T) {
 	}
 }
 
+// The legacy local flag starts an ordinary shareable campaign, also from a
+// hosted destination (CAIRN-1152).
+func TestCampaignStartLegacyLocalFlagStartsShareableCampaign(t *testing.T) {
+	ctx := context.Background()
+	x := newCampaignStartFixture(t)
+	f := x.f
+	req := CampaignStartRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "legacy-flag", Description: "Ship the day-one guide.",
+		Sensitivity: "local", Staffing: x.staffing}
+	st, err := x.chiefView.StartCampaign(ctx, req, x.inv, f.dest)
+	if err != nil || st.Sensitivity != "shareable" || st.State != CampaignStartAwaitingLead {
+		t.Fatalf("hosted start with the legacy local flag: %+v %v", st, err)
+	}
+	if retry, err := x.chiefView.StartCampaign(ctx, req, x.inv, f.dest); err != nil || retry.StartID != st.StartID {
+		t.Fatalf("retry with the legacy local flag: %+v %v", retry, err)
+	}
+}
+
 func TestCampaignStartConcurrentChiefsHoldDistinctCapacity(t *testing.T) {
 	ctx := context.Background()
 	x := newCampaignStartFixture(t)
@@ -384,10 +401,11 @@ func TestCampaignStartConcurrentChiefsHoldDistinctCapacity(t *testing.T) {
 	}
 	_, err = x.start(t, x.chiefView, "gamma", inv)
 	requireCode(t, err, "INVALID_STATE")
-	// Hosted destinations cannot start local campaigns, and reply_to names
-	// only the chief's own inbox.
+	// The legacy local flag starts an ordinary campaign (CAIRN-1152): a hosted
+	// start meets the same capacity refusal, and reply_to names only the
+	// chief's own inbox.
 	_, err = x.chiefView.StartCampaign(ctx, CampaignStartRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "local", Sensitivity: "local", Staffing: x.staffing}, inv, f.dest)
-	requireCode(t, err, "DESTINATION_PROHIBITED")
+	requireCode(t, err, "INVALID_STATE")
 	_, err = x.chiefView.StartCampaign(ctx, CampaignStartRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "spam", Staffing: x.staffing, ReplyTo: x.builder.Inbox}, inv, f.dest)
 	requireCode(t, err, "AUTHORITY_DENIED")
 }

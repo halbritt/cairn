@@ -150,8 +150,8 @@ cairn claude-config --socket ~/.local/share/cairn/api.sock \
   --repo /projects/shared-memory --task TASK --run RUN --client-harness claude
 ```
 
-Remote profiles use the hosted destination: local-only notes are not returned
-to them. The central API also refuses operations outside the remote allowlist:
+Remote profiles use the hosted destination and can read eligible notes in
+authorized collections. The central API refuses operations outside the remote allowlist:
 operator commands (including collection-wide event-admission and closure
 views/configuration), `wait-*` operations, quiet-notice native turn claim/advance,
 worker and wake operations, managed-context registration, remote process

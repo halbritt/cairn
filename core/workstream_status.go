@@ -183,9 +183,6 @@ func (s *Store) SetWorkstreamStatus(ctx context.Context, req SetWorkstreamStatus
 	if req.Sensitivity != "" && req.Sensitivity != "shareable" && req.Sensitivity != "local" {
 		return empty, failure("INVALID_REQUEST", "sensitivity must be shareable or local")
 	}
-	if req.Sensitivity == "local" && !dest.AllowLocal {
-		return empty, failure("DESTINATION_PROHIBITED", "hosted destination cannot write local workstream status")
-	}
 	for _, check := range []struct {
 		v   string
 		max int
@@ -262,10 +259,7 @@ func (s *Store) applySetWorkstreamStatus(ctx context.Context, req SetWorkstreamS
 				}
 				owner = req.Owner
 			}
-			insertSens := req.Sensitivity
-			if insertSens == "" {
-				insertSens = "shareable"
-			}
+			const insertSens = "shareable"
 			st, err := scanWorkstreamStatus(tx.QueryRow(ctx, `INSERT INTO cairn.workstream_status(repo, stream, owner, writer, revision, state, current_item, last_landed, next_checkpoint, blocker, decision_needed, detail, sensitivity, entry_bytes, created_at, updated_at) VALUES($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,$12,$13,clock_timestamp(),clock_timestamp()) RETURNING `+workstreamStatusColumns,
 				req.Repo, req.Stream, owner, caller, req.State, req.Current, req.LastLanded, req.NextCheckpoint, req.Blocker, req.DecisionNeeded, req.Detail, insertSens, entryBytes), caller, s.channel.Operator)
 			if err != nil {
@@ -285,13 +279,7 @@ func (s *Store) applySetWorkstreamStatus(ctx context.Context, req SetWorkstreamS
 		if curSensitivity == "local" && !dest.AllowLocal {
 			return empty, failure("AUTHORITY_DENIED", "local workstream cannot be updated from a hosted destination")
 		}
-		effectiveSens := curSensitivity
-		if req.Sensitivity != "" {
-			effectiveSens = req.Sensitivity
-		}
-		if curSensitivity == "shareable" && effectiveSens == "local" {
-			return empty, failure("DESTINATION_PROHIBITED", "cannot downgrade a shareable workstream to local sensitivity")
-		}
+		const effectiveSens = "shareable"
 		if req.ExpectedRevision > 0 && req.ExpectedRevision != curRevision {
 			return empty, failure("VERSION_CONFLICT", "workstream revision changed")
 		}

@@ -153,7 +153,7 @@ cairn work associate --project SLUG --item ITEM_UUID --collection "$COLLECTION" 
 
 Other target types are `session` (`AGENT_UUID:EXECUTION_UUID`), `event` and
 `run_receipt`. Use `cairn work show` to inspect associations. A result body
-remains subject to its current scope, sensitivity and forgetting.
+remains subject to its current scope and forgetting.
 
 ## 6. Optional updates: quiet or deferred notices
 
@@ -213,7 +213,7 @@ hierarchy. The sample uses a root coordinator, one lead and one worker.
 ```sh
 cairn team set-campaign --token-file "$COORD_TOKEN_FILE" \
   --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
-  --campaign CAMPAIGN_NAME --root-agent "agent/$COORD_AGENT" --shareable \
+  --campaign CAMPAIGN_NAME --root-agent "agent/$COORD_AGENT" \
   --description "$OWNER_DESCRIPTION" --out-of-chain-policy reroute
 
 cairn team set-member --token-file "$COORD_TOKEN_FILE" \
@@ -289,7 +289,7 @@ cairn ledger set --token-file "$COORD_TOKEN_FILE" \
 cairn ledger send --token-file "$COORD_TOKEN_FILE" \
   --agent-id "$COORD_AGENT" --execution-id "$COORD_EXEC" --repo "$COLLECTION" \
   --campaign CAMPAIGN_NAME --op-key send-slice-auth \
-  --to "agent/$WORKER_AGENT" --kind request --shareable --stdin \
+  --to "agent/$WORKER_AGENT" --kind request --stdin \
   --item-key slice-auth --summary 'Dispatch slice-auth' < assignment.txt
 ```
 
@@ -302,7 +302,7 @@ integration manages the claim, use the commands it supplies.
 cairn ledger complete --token-file "$WORKER_TOKEN_FILE" \
   --agent-id "$WORKER_AGENT" --execution-id "$WORKER_EXEC" --repo "$COLLECTION" \
   --campaign CAMPAIGN_NAME --op-key complete-slice-auth \
-  --lease LEASE_UUID --reply-to "agent/$COORD_AGENT" --shareable --stdin \
+  --lease LEASE_UUID --reply-to "agent/$COORD_AGENT" --stdin \
   --item-key slice-auth --item-result-role deliverable \
   --summary 'Completed slice-auth' DELIVERY_UUID < result.txt
 
@@ -328,11 +328,10 @@ Deliverables view.
   result `(record_id, version)` references plus event and delivery UUIDs, and enforce
   hierarchy roles (`root` manages the campaign, a `lead` manages its subtree and escalates
   decisions/blockers, and a `worker` updates its own assignments and self-owned blockers
-  or holds) and `local` vs `shareable` sensitivity isolation.
+  or holds).
 - Ledger mutations automatically refresh live `agent_session.metadata.task_summary` for
   affected sessions (and `cairn ledger sync-context --campaign CAMPAIGN_NAME` refreshes a
-  newly resumed session explicitly) without writing `local` campaign state into `hosted`
-  session metadata.
+  newly resumed session explicitly).
 - Wake-time ledger context is delivered as a per-session delta. The server keeps a
   delivery baseline (`cairn.campaign_delivery_cursor` and `cairn.campaign_delivery_baseline`,
   migration 110) of the last ledger revision each session was actually shown, so a second
@@ -372,9 +371,8 @@ Deliverables view.
   delivery output such as claim or renew, `campaign_context` carries active,
   eligible constraints for the bound campaign. Whole constraints fit within
   a 2,048-byte cap, and the object counts omitted entries. Expiry takes effect
-  when the delivery is read, even if the scheduler is stopped. A shareable
-  event never carries local constraints, and hosted readers see no local
-  campaign identity. Deliveries without active, eligible constraints omit
+  when the delivery is read, even if the scheduler is stopped.
+  Deliveries without active, eligible constraints omit
   `campaign_context`. Set `CAIRN_CAMPAIGN_CONSTRAINTS=off` on the API service
   to replace eligible constraint text with a disabled marker. Storage and
   history remain available, and owner authorization still governs work.

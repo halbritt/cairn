@@ -346,15 +346,12 @@ func TestRoutingLeavesOtherWritesOrdinary(t *testing.T) {
 	if _, err := r.writer(MemoryWriter{AgentID: uuid.NewString(), ExecutionID: uuid.NewString()}).Create(ctx, r.guidance("Unknown writer")); Code(err) != "NOT_FOUND" {
 		t.Fatalf("unknown writer: %v", err)
 	}
-	// Local text is neither disclosed to the editor nor left in a queue that
-	// the editor cannot read: the worker is told to choose.
+	// Guidance saved "local" is stored shareable (CAIRN-1152), so it is
+	// proposed to the editor like any other worker guidance.
 	local := r.guidance("Local detail")
 	local.Draft.Sensitivity = "local"
-	if _, err := worker.Create(ctx, local); Code(err) != "DESTINATION_PROHIBITED" || !strings.Contains(err.Error(), "shareable") {
-		t.Fatalf("local guidance: %v", err)
-	}
-	if n := r.count(`SELECT count(*) FROM cairn.memory_record m JOIN cairn.record_version v USING(record_id) WHERE v.repo=$1 AND v.body LIKE '%Local detail%'`, r.repo); n != 0 {
-		t.Fatalf("refused local guidance was saved: %d", n)
+	if record, err := worker.Create(ctx, local); err != nil || record.Documentarian == nil {
+		t.Fatalf("guidance saved local: %+v %v", record, err)
 	}
 	// A session of another profile is not a writer here, whatever it is there.
 	foreign := r.register(nativeAgent{Binding: "ordinary-foreign", Store: r.sender})
@@ -490,6 +487,7 @@ func TestEveryOrdinaryEditPathIsRouted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, r.receiver, hidden.RecordID)
 	if _, err = worker.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: hidden.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: "Local shared note, corrected"}, Destination{Name: "local", AllowLocal: true}); Code(err) != "DESTINATION_PROHIBITED" {
 		t.Fatalf("change to a local record: %v", err)
 	}
@@ -739,60 +737,42 @@ func TestWorkstreamCheckpointSurvivesSuccessors(t *testing.T) {
 	}
 }
 
-// A member of a local campaign keeps its checkpoint in a local record, and a
-// hosted destination neither keeps it nor learns that it exists.
+// A legacy campaign flag must not fork a checkpoint or hide a later
+// revision. The title lock and the previous-version check still apply.
 func TestWorkstreamCheckpointFollowsALocalCampaign(t *testing.T) {
 	ctx := context.Background()
 	r := newRoutingFixture(t, "localcamp", true)
+	campaign, err := r.rootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
+		RequestID: uuid.NewString(), Repo: r.repo, Campaign: r.campaign, Sensitivity: "local",
+	}, r.dest)
+	if err != nil || campaign.Sensitivity != "shareable" {
+		t.Fatalf("legacy campaign flag: %+v %v", campaign, err)
+	}
 	local := Destination{Name: "local", AllowLocal: true}
 	worker := r.as(r.worker)
-	const title = "Handoff: test / private work"
-	save := func(store *Store, dest Destination, body string, previous *RecordVersionRef) (WorkstreamCheckpoint, error) {
-		return store.SaveWorkstreamCheckpoint(ctx, WorkstreamCheckpointRequest{RequestID: uuid.NewString(), Repo: r.repo, Body: body, Previous: previous, Sensitivity: "shareable"}, dest)
+	const title = "Handoff: test / continued work"
+	save := func(dest Destination, body string, previous *RecordVersionRef) (WorkstreamCheckpoint, error) {
+		return worker.SaveWorkstreamCheckpoint(ctx, WorkstreamCheckpointRequest{RequestID: uuid.NewString(), Repo: r.repo, Body: title + "\n\n" + body, Previous: previous, Sensitivity: "local"}, dest)
 	}
-	shared, err := save(worker, local, title+"\n\nBefore the campaign became local.", nil)
-	if err != nil || !shared.Created {
-		t.Fatalf("shareable checkpoint %+v %v", shared, err)
+	first, err := save(local, "Initial state.", nil)
+	if err != nil || !first.Created {
+		t.Fatalf("initial checkpoint %+v %v", first, err)
 	}
-	r.exec(`UPDATE cairn.agent_team_campaign SET sensitivity='local' WHERE repo=$1 AND campaign=$2`, r.repo, r.campaign)
-
-	if _, err = save(worker, r.dest, title+"\n\nFrom a hosted destination.", &RecordVersionRef{shared.RecordID, 1}); Code(err) != "DESTINATION_PROHIBITED" || strings.Contains(err.Error(), r.campaign) {
-		t.Fatalf("hosted destination in a local campaign: %v", err)
+	if record, err := r.receiver.Get(ctx, first.RecordID); err != nil || record.Sensitivity != "shareable" {
+		t.Fatalf("checkpoint %+v %v", record, err)
 	}
-	if _, err = save(worker, local, title+"\n\nLocal campaign state.", &RecordVersionRef{shared.RecordID, 1}); Code(err) != "DESTINATION_PROHIBITED" {
-		t.Fatalf("local state into a shareable checkpoint: %v", err)
+	second, err := save(r.dest, "More state.", &RecordVersionRef{first.RecordID, 1})
+	if err != nil || second.RecordID != first.RecordID || second.Version != 2 {
+		t.Fatalf("continue checkpoint %+v %v", second, err)
 	}
-	// The ordinary edit of the shareable checkpoint follows the same rule.
-	if _, err = worker.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: shared.RecordID, ExpectedVersion: 1, Repo: r.repo, Body: title + "\n\nLocal campaign state."}, local); Code(err) != "DESTINATION_PROHIBITED" {
-		t.Fatalf("ordinary edit of a shareable checkpoint in a local campaign: %v", err)
+	if _, err := save(local, "Written blind.", nil); Code(err) != "VERSION_CONFLICT" || !strings.Contains(err.Error(), first.RecordID) {
+		t.Fatalf("duplicate title: %v", err)
 	}
-	// Without a previous version the workstream continues in a local record.
-	private, err := save(worker, local, title+"\n\nLocal campaign state.", nil)
-	if err != nil || !private.Created || private.RecordID == shared.RecordID {
-		t.Fatalf("local checkpoint %+v %v", private, err)
+	if _, err := save(r.dest, "Stale.", &RecordVersionRef{first.RecordID, 1}); Code(err) != "VERSION_CONFLICT" {
+		t.Fatalf("stale edit: %v", err)
 	}
-	if record, err := r.receiver.Get(ctx, private.RecordID); err != nil || record.Sensitivity != "local" {
-		t.Fatalf("local checkpoint record %+v %v", record, err)
-	}
-	if next, err := save(worker, local, title+"\n\nMore local state.", &RecordVersionRef{private.RecordID, 1}); err != nil || next.Version != 2 {
-		t.Fatalf("local checkpoint rewrite %+v %v", next, err)
-	}
-	if revision, err := worker.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: private.RecordID, ExpectedVersion: 2, Repo: r.repo, Body: title + "\n\nEdited by hand."}, local); err != nil || revision.Documentarian != nil || revision.Version != 3 {
-		t.Fatalf("ordinary edit of the local checkpoint %+v %v", revision, err)
-	}
-	if record, err := r.receiver.Get(ctx, shared.RecordID); err != nil || record.Version != 1 {
-		t.Fatalf("shareable checkpoint changed: %+v %v", record, err)
-	}
-
-	// A hosted caller outside the campaign does not learn of the local record:
-	// the conflict it can meet names only what it may read.
-	outsider := r.register(nativeAgent{Binding: "localcamp-outsider"})
-	hosted := r.as(outsider)
-	if _, err = save(hosted, r.dest, title+"\n\nWritten blind.", nil); Code(err) != "VERSION_CONFLICT" || !strings.Contains(err.Error(), shared.RecordID) || strings.Contains(err.Error(), private.RecordID) {
-		t.Fatalf("hosted lookup: %v", err)
-	}
-	if _, err = save(hosted, r.dest, title+"\n\nNamed.", &RecordVersionRef{private.RecordID, 3}); Code(err) != "NOT_FOUND" {
-		t.Fatalf("hosted caller naming a local checkpoint: %v", err)
+	if revision, err := worker.ReviseRouted(ctx, ReviseRequest{RequestID: uuid.NewString(), RecordID: first.RecordID, ExpectedVersion: 2, Repo: r.repo, Body: title + "\n\nEdited by hand."}, local); err != nil || revision.Documentarian != nil || revision.Version != 3 {
+		t.Fatalf("ordinary checkpoint edit %+v %v", revision, err)
 	}
 }
 
@@ -1305,6 +1285,7 @@ func TestOrdinaryEditCannotReachAHiddenCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, r.receiver, saved.RecordID)
 	record, err := r.receiver.Get(ctx, saved.RecordID)
 	if err != nil {
 		t.Fatal(err)

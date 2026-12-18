@@ -25,8 +25,8 @@ Prepare a persistent editor with the
 [subscription-backed Herdr launch recipe](../../integrations/documentarian/herdr-launch.md)
 and [role prompt](../../integrations/documentarian/role-prompt.md). Verify
 native channel delivery with a readiness request before enrollment.
-Choose a session and profile eligible for the campaign's sensitivity.
-A hosted destination cannot receive local-only material.
+Choose a session and profile with access to the campaign's collection.
+Use only material suitable for hosted clients.
 
 ## Enroll the editor
 

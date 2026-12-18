@@ -49,7 +49,7 @@ func TestCampaignLedgerCoordinatorRebuildFromEmptyDirAndDerivedSummary(t *testin
 	// Dispatch two assignments and record one open decision, one open blocker, and one active hold without writing any files.
 	send1, err := leadAView.CampaignSend(ctx, CampaignSendRequest{
 		Repo: f.repo, Campaign: "rebuild", OpKey: "send-slice-1",
-		Body: "Implement auth slice 1", Shareable: true,
+		Body: "Implement auth slice 1", Shareable: false,
 		Publication: PublishEventRequest{Kind: "request", Destination: EventDestination{Type: "agent", Name: workerA.Inbox}, Summary: "Dispatch slice-1"},
 		ItemKey:     "slice-1",
 	}, f.dest)
@@ -89,7 +89,7 @@ func TestCampaignLedgerCoordinatorRebuildFromEmptyDirAndDerivedSummary(t *testin
 	comp, err := workerAView.CampaignComplete(ctx, CampaignCompleteRequest{
 		Repo: f.repo, Campaign: "rebuild", OpKey: "comp-slice-1",
 		DeliveryID: nx.Delivery.DeliveryID, LeaseID: nx.Delivery.LeaseID,
-		Body: "Auth slice 1 verified", Shareable: true, ReplyTo: leadA.Inbox, Summary: "Completed slice-1", ItemKey: "slice-1",
+		Body: "Auth slice 1 verified", Shareable: false, ReplyTo: leadA.Inbox, Summary: "Completed slice-1", ItemKey: "slice-1",
 	}, f.dest)
 	if err != nil || comp.ReplyEvent == nil {
 		t.Fatalf("CampaignComplete(slice-1): %+v %v", comp, err)
@@ -442,13 +442,14 @@ func TestCampaignLedgerAuthorizationAndSensitivityIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, rootView, localRec.RecordID)
 	_, err = rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "authz", Kind: "decision", ItemKey: "d-loc", Summary: "Local ref",
 		Source: &RecordVersionRef{RecordID: localRec.RecordID, Version: localRec.Version},
 	}, localDst)
 	requireCode(t, err, "DESTINATION_PROHIBITED")
 	if _, err := rootView.CampaignSend(ctx, CampaignSendRequest{
-		Repo: f.repo, Campaign: "authz", OpKey: "local-secret-op", Body: "local secret body", Shareable: false,
+		Repo: f.repo, Campaign: "authz", OpKey: "legacy-flag", Body: "ordinary message", Shareable: false,
 		Publication: PublishEventRequest{Kind: "notice", Action: "review", Destination: EventDestination{Type: "agent", Name: leadA.Inbox}},
 	}, localDst); err != nil {
 		t.Fatalf("local CampaignSend without item_key failed: %v", err)
@@ -457,10 +458,14 @@ func TestCampaignLedgerAuthorizationAndSensitivityIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := false
 	for _, op := range hostedSnap.Operations {
-		if op.OpKey == "local-secret-op" {
-			t.Fatalf("hosted GetCampaignLedger leaked local operation row: %+v", op)
+		if op.OpKey == "legacy-flag" {
+			found = true
 		}
+	}
+	if !found {
+		t.Fatal("hosted ledger hid an operation whose caller omitted the retired flag")
 	}
 	inactive := false
 	if _, err := rootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
@@ -474,11 +479,15 @@ func TestCampaignLedgerAuthorizationAndSensitivityIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = rootView.GetCampaignLedger(ctx, GetCampaignLedgerRequest{Repo: f.repo, Campaign: "local-only"}, f.dest)
-	requireCode(t, err, "NOT_FOUND")
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, err = rootView.SyncCampaignContext(ctx, SyncCampaignContextRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "local-only",
 	}, localDst)
-	requireCode(t, err, "DESTINATION_PROHIBITED")
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCampaignLedgerResultRole(t *testing.T) {

@@ -95,10 +95,11 @@ func TestHostedMandatoryPolicyRespectsApplicability(t *testing.T) {
 	draft.Kind = "instruction"
 	draft.Body = "PRIVATE-POLICY-CANARY: inspect the legacy compiler"
 	draft.Pins = &Applicability{Revision: strings.Repeat("a", 40)}
-	_, err := op.Issue(ctx, IssueRequest{RequestID: uuid.NewString(), Draft: draft, GrantID: root.ID, Mandatory: true, RequiresRuntime: false, PolicyKey: "private-currentness", Reason: "Apply this private requirement only to the old revision"})
+	issued, err := op.Issue(ctx, IssueRequest{RequestID: uuid.NewString(), Draft: draft, GrantID: root.ID, Mandatory: true, RequiresRuntime: false, PolicyKey: "private-currentness", Reason: "Apply this private requirement only to the old revision"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLocal(t, op, issued.RecordID)
 	req := CompileRequest{RequestID: uuid.NewString(), Scope: Scope{repo, "task", "run"}, Context: &ContextPins{Revision: strings.Repeat("b", 40)}, Purpose: "context", AvailableTokens: 64000}
 	p, err := op.Compile(ctx, req, Destination{"hosted", false})
 	if err != nil {
@@ -169,6 +170,7 @@ func TestHostedPolicyApplicabilityBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			markLocal(t, op, private.RecordID)
 			publicDraft := projectNote(repo)
 			publicDraft.Sensitivity = "shareable"
 			public, err := op.Create(ctx, CreateRequest{uuid.NewString(), publicDraft})

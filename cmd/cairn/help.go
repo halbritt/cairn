@@ -26,19 +26,19 @@ Run cairn COMMAND --help or cairn help COMMAND for command options.
 const memoryHelp = `Cairn memory commands
 
 Authenticated agent operations (use cairn agent --help for details)
-  agent --profile NAME remember [--repo REPO] [--kind KIND] [--shareable] TEXT
+  agent --profile NAME remember [--repo REPO] [--kind KIND] TEXT
   agent --profile NAME search --task TASK --run RUN [--repo REPO] QUERY
   agent --profile NAME pull RECEIPT_UUID HANDLE_UUID
   agent --profile NAME pull-evidence RECEIPT_UUID HANDLE_UUID EVIDENCE_UUID EXPECTED_SHA256
-  agent --profile NAME evidence --file PATH --source LABEL [--repo REPO] [--shareable]
+  agent --profile NAME evidence --file PATH --source LABEL [--repo REPO]
   agent --profile NAME OPERATION < request.json
   agent --help | agent OPERATION --help (JSON requests, stdin, and examples)
 
 Trusted local store access
-  remember [--repo REPO] [--kind KIND] [--shareable] [--pins JSON] [--task TASK] [--run RUN] [--request-id UUID] TEXT
+  remember [--repo REPO] [--kind KIND] [--pins JSON] [--task TASK] [--run RUN] [--request-id UUID] TEXT
   remember [FLAGS] --stdin < note.txt
   search [--repo REPO] [--purpose context] [--destination local] [--kind KIND ...] QUERY
-  capture-evidence --file PATH --source LABEL [--repo REPO] [--shareable] [--request-id UUID]
+  capture-evidence --file PATH --source LABEL [--repo REPO] [--request-id UUID]
   list [--limit N] [--offset N] REPO | get UUID | report REPO | docket REPO
   conflicts [--record UUID] [--include-resolved] [--limit N] [--offset N] REPO | conflict UUID
   proposal-group [--limit N] [--offset N] REPO GROUP_DIGEST | proposal PROPOSAL_UUID
@@ -95,6 +95,7 @@ const setupHelp = `Cairn setup commands
   relay --help (joining host's Unix API socket)
   embeddings --help (search by meaning with your own embedding server and reranker)
 
+Enrolled agents can read notes and evidence within their authorized scope, including hosted agents.
 Default store: ~/.local/share/cairn/socket, database cairn.
 Set CAIRN_HOME for separate local state, or CAIRN_DATABASE_URL for an existing database.
 `

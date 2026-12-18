@@ -132,11 +132,9 @@ the following invariants:
   - If the original publisher is itself a session (`agent/<uuid>`) that is
     `stopped`, `offline`, `replaced`, or absent, no notice is published into
     that unavailable inbox (`status: "recipient_unavailable"`).
-- **Privacy**: Each notice is addressed only to the original event's publisher,
-  inherits the original event's sensitivity (`local` or `shareable`), and
-  contains only facts about that delivery (`cairn.stopped-delivery-notice/1`).
-  Delivery-scoped observations belonging to another delivery (`other_delivery`)
-  and `local`-only observations on a `shareable` event are excluded.
+- Each notice goes only to the original event's publisher. It contains facts
+  about that delivery (`cairn.stopped-delivery-notice/1`). Other deliveries'
+  observations and local-only observations stay out of the notice.
 - **Non-mutation of original work**: Publishing a notification never claims,
   acknowledges, fails, reissues, releases holds on, forwards, or clears the
   original delivery, and never restarts or switches the stopped session.

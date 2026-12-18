@@ -8,7 +8,9 @@ import (
 	"github.com/halbritt/cairn/core"
 )
 
-func TestHostedReplaceCannotProbeLocalNote(t *testing.T) {
+// A note saved "local" is stored shareable (CAIRN-1152): a hosted agent edits it
+// like any other note, with the usual match and version refusals.
+func TestHostedReplaceEditsANoteSavedLocal(t *testing.T) {
 	client, admin, repo, _ := authenticatedHost(t, "agent", "hosted", nil)
 	ctx := context.Background()
 	draft := core.Draft{Kind: "note", Body: "private passage", ClaimType: "self", Sensitivity: "local", Scope: core.Scope{Repo: repo, TaskID: "*", RunID: "*"}}
@@ -19,16 +21,17 @@ func TestHostedReplaceCannotProbeLocalNote(t *testing.T) {
 	for _, probe := range []struct {
 		text    string
 		version int
-	}{{"private", 1}, {"absent", 1}, {"private", 2}} {
+		code    string
+	}{{"absent", 1, "INVALID_REQUEST"}, {"private", 2, "VERSION_CONFLICT"}, {"private", 1, ""}} {
 		req := map[string]any{"request_id": uuid.NewString(), "record_id": note.RecordID, "expected_version": probe.version, "repo": repo, "old_text": probe.text, "new_text": "changed"}
 		var result core.Revision
-		if err := client.Call(ctx, "replace", req, &result); core.Code(err) != "NOT_FOUND" {
-			t.Errorf("local note probe must be hidden regardless of match/version: %v", err)
+		if err := client.Call(ctx, "replace", req, &result); (probe.code == "" && err != nil) || (probe.code != "" && core.Code(err) != probe.code) {
+			t.Errorf("replace %q at version %d: want %q, got %v", probe.text, probe.version, probe.code, err)
 		}
 	}
 	updated, err := admin.Get(ctx, note.RecordID)
-	if err != nil || updated.Body != draft.Body || updated.Version != 1 {
-		t.Fatalf("hosted replacement modified local note: %+v %v", updated, err)
+	if err != nil || updated.Body != "changed passage" || updated.Version != 2 || updated.Sensitivity != "shareable" {
+		t.Fatalf("hosted replacement of a note saved local: %+v %v", updated, err)
 	}
 }
 
@@ -97,8 +100,9 @@ func TestSetSectionsEndToEndAndDestinationIsolation(t *testing.T) {
 		"expected_version": 1,
 		"repo":             repo,
 		"sections":         map[string]string{"Secret": "changed"},
-	}, &probe); core.Code(err) != "NOT_FOUND" {
-		t.Fatalf("expected NOT_FOUND on local note probe, got %v", err)
+	}, &probe); err != nil || probe.Version != 2 {
+		// A note saved "local" is stored shareable (CAIRN-1152).
+		t.Fatalf("hosted set-sections on a note saved local: %+v %v", probe, err)
 	}
 
 	sharedNote, err := admin.Create(ctx, core.CreateRequest{

@@ -61,11 +61,9 @@ cairn status authorize --operator --repo /projects/shared-memory --stream founda
   `AUTHORITY_DENIED` unless the owner or a local operator explicitly authorizes
   them via `status authorize` (capped at `16` authorized writers per stream;
   exceeding this refuses with `BUDGET_REFUSED`).
-- **Sensitivity isolation**: new streams default to `shareable`; updating an
-  existing stream without `--local` or `--shareable` preserves its current
-  sensitivity. `--local` requires a local destination, is hidden from hosted
-  profiles without leaking stream existence, and a `shareable` stream cannot be
-  downgraded to `local`.
+- Treat status updates as visible to hosted readers with campaign access.
+  Older clients can still pass `--local` or `--shareable`. Neither flag changes
+  who can read the stream.
 
 ## Overdue checkpoint and `expect_by` notices
 

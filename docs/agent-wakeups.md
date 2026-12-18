@@ -136,8 +136,8 @@ The worker appends the prompt as one argument. The profile's destination must be
 hosted; the observation token must have the observer role in the same collection.
 Wake claim and launch transitions reject a local-destination profile because
 the current supervisor uses the hosted runner destination. Local profiles can
-still inspect and reconcile retained attempts; local-model wake execution needs
-its own explicit runner contract before it can accept local-only payloads.
+still inspect and reconcile retained attempts. Local-model wake execution
+needs its own explicit runner contract.
 The asserted principal is checked through the authenticated API, never used as
 a caller-selected identity. One host lock covers the collection and principal.
 Each profile has its own concurrency limit; bindings that share a workspace must

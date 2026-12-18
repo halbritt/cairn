@@ -1445,7 +1445,7 @@ func (s *Store) completeEventTx(ctx context.Context, tx pgx.Tx, req CompleteEven
 			}
 		}
 		id := uuid.NewString()
-		if _, err = tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1,1,$2)`, id, req.Draft.Sensitivity); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1,1,'shareable')`, id); err != nil {
 			return d, err
 		}
 		r, err := insertVersion(ctx, tx, id, 1, *req.Draft)

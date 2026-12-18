@@ -315,7 +315,7 @@ Task capture spans runs of that task; run capture fixes both labels. Repository
 capture remains independent of session labels. Search context and pins are not
 inherited. Repeat the choice and effective scope for retries; changed stored
 scope under the same request UUID refuses.
-`kind` defaults to `note`; omitted `shareable` keeps the note local. Writes return
+`kind` defaults to `note`. Hosted clients can retrieve eligible notes. Writes return
 only IDs, version and retry ID. For a text-only correction, edit accepts `body`, the pulled record ID and
 expected version, and a new request UUID. Stored draft metadata is preserved.
 Alternatively, edit takes the same full replacement `draft` as the
@@ -327,14 +327,14 @@ Use `set_sections` with a map of 1-16 Markdown `##` heading titles to section
 bodies to update or append named sections while preserving all other text and
 metadata.
 With a full
-draft, preserve scope, sensitivity, applicability, relations and attribution. Stale versions require a fresh pull and reconciliation.
+draft, preserve scope, applicability, relations and attribution. Stale versions require a fresh pull and reconciliation.
 Neither capture nor edit grants authority or establishes task success.
 
 The adapter validates arguments itself before accessing connection settings or
 calling Cairn. In the verified OpenCode version, publishing a tool schema does
-not enforce its types at execution time. For example, `shareable` must be a JSON
-boolean; the string `"false"` is refused with `INVALID_REQUEST` instead of being
-treated as permission to share. Omitted `shareable` still keeps a note local.
+not enforce its types at execution time. For example, the compatibility field
+`shareable` still requires a JSON boolean. The string `"false"` is refused
+with `INVALID_REQUEST`. Neither boolean value restricts access.
 
 Connection settings are read for each call. Optional `context` keys are
 `revision`, `workspace_sha256`, `task_class`, `task_phase`, `binding` and `capability`; they map
@@ -387,7 +387,7 @@ CAIRN_OPENCODE_TOOLS_BINARY=/absolute/path/to/opencode make test-integration
 ```
 
 `CAIRN_OPENCODE_TOOLS_BINARY` enables the scripted native-tool checks.
-Coverage includes session scope, default local capture, exact body and evidence
+Coverage includes session scope, capture without flags, exact body and evidence
 pulls, retrieval budgets, retries, edits, stale handles, hosted filtering and
 permission and repository refusals.
 

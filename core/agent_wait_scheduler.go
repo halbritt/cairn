@@ -460,7 +460,7 @@ FOR SHARE OF m`, rv.recordID, rv.version, item.collection).Scan(&rSens, &rLife, 
 			return 0, err
 		}
 
-		tag, err := tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1,1,$2) ON CONFLICT (record_id) DO NOTHING`, item.sourceRecordUUID, noticeSensitivity)
+		tag, err := tx.Exec(ctx, `INSERT INTO cairn.memory_record(record_id,current_version,sensitivity) VALUES($1,1,'shareable') ON CONFLICT (record_id) DO NOTHING`, item.sourceRecordUUID)
 		if err != nil {
 			return 0, err
 		}

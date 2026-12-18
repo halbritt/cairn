@@ -7,7 +7,7 @@ Cairn uses these terms in its memory, retrieval, and coordination contracts.
 **Collection**: The repository identity used to scope stored memory. It can be
 shared across projects and does not necessarily identify the current checkout.
 
-**Record**: A stored item with an ID, retained revisions, scope, sensitivity,
+**Record**: A stored item with an ID, retained revisions, scope,
 and attribution. A revision identifies an exact version of its contents.
 
 **Class A**: Ordinary testimony, such as a saved lesson or decision. Its source
@@ -22,8 +22,9 @@ Saving an ordinary note with instructional wording does not create Class C.
 **Scope**: Collection, task, and run labels that restrict applicability. These
 labels are not execution attestation.
 
-**Destination**: The delivery context, such as local or hosted. Sensitivity and
-the authenticated profile restrict what can reach that destination.
+**Destination**: The client context, such as local or hosted. It affects
+operator privileges, routing details and session visibility. Both destinations
+can retrieve eligible notes in collections their profile can access.
 
 **Receipt**: Retained retrieval state identifying a context selection, its
 conditions, and budget. Exposure does not prove use or usefulness.

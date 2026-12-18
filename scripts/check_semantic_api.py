@@ -109,11 +109,12 @@ cli(
     "--shareable",
     "The archive location is /srv/archive; unrelated to the service credential.",
 )
-small_records = [cli("remember", "--repo", repos["small"], "--shareable",
+# Leave the single decision unflagged. It must be scored and superseded
+# exactly like the other notes while the worker stays resident.
+small_records = [cli("remember", "--repo", repos["small"],
+                     *([] if i == 0 else ["--shareable"]),
                      "--kind", "decision" if i == 0 else "preference", n["body"])
                  for i, n in enumerate(workload["notes"][:3])]
-local_record = cli("remember", "--repo", repos["small"], "--kind", "decision",
-                   "LOCAL_ONLY_FIXTURE: database location must not enter hosted scoring.")
 rows = []
 paired = []
 stream_pids = set()
@@ -277,6 +278,7 @@ with (root / "api.log").open("wb") as log:
                            "--run", "before", "--semantic", "--kind", "decision", "database")
             old_entry = before["index"][0]
             record = small_records[0]
+            assert old_entry['record_id'] == record['record_id']
             new_body = "Changed fixture storage guidance: data is in /srv/fixture-memory."
             agent("small", "revise", payload=dict(request_id=str(uuid.uuid4()),
                   record_id=record["record_id"], expected_version=1, repo=repos["small"], body=new_body))
@@ -301,7 +303,7 @@ with (root / "api.log").open("wb") as log:
             assert children() == stream_pids, "model worker changed across note updates"
             write(root / "residency-mutation.json", dict(before=before, after=after, hidden=hidden,
                 stale_handle_refused=True, current_version_scored=True, retired_note_excluded=True,
-                local_note_excluded=True))
+                unflagged_note_included=True))
         if args.stream:
             from check_semantic_idle import check as check_idle
             check_idle(binary, args.worker, root, env, agent, repos["idle"])

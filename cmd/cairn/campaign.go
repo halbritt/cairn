@@ -18,8 +18,8 @@ const campaignHelp = `Cairn campaign staffing and durable lifecycle (authenticat
 Subcommands:
   cairn campaign config get [--project NAME] [--revision N] [--effective]
   cairn campaign config set --operator [--project NAME] (--file PATH | --stdin) [--expected-revision N] [--request-id UUID]
-  cairn campaign preview [--project NAME] [--workspace PATH] [--local | --shareable] [--start-id UUID] [--role ROLE]... [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]...
-  cairn campaign start --campaign NAME [--project NAME] [--workspace PATH] [--description TEXT | --description-file PATH] [--local | --shareable] [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]... [--expected-snapshot ID] [--reply-to PRINCIPAL] [--request-id UUID]
+  cairn campaign preview [--project NAME] [--workspace PATH] [--start-id UUID] [--role ROLE]... [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]...
+  cairn campaign start --campaign NAME [--project NAME] [--workspace PATH] [--description TEXT | --description-file PATH] [--dispatch | --no-dispatch] [--override-file PATH] [--role-override ROLE=JSON]... [--expected-snapshot ID] [--reply-to PRINCIPAL] [--request-id UUID]
   cairn campaign accept --start-id UUID [--reason TEXT] [--request-id UUID]
   cairn campaign decline --start-id UUID [--reason TEXT] [--request-id UUID]
   cairn campaign status (--start-id UUID | --campaign NAME) [--snapshots]
@@ -158,8 +158,8 @@ func campaignPreviewCommand(ctx context.Context, args []string, input io.Reader,
 	conn := registerLedgerConnectionFlags(f)
 	project := f.String("project", "", "optional explicit project name")
 	workspace := f.String("workspace", "", "optional canonical absolute workspace path")
-	localOnly := f.Bool("local", false, "preview a new local campaign start")
-	shareable := f.Bool("shareable", false, "preview a new shareable campaign start")
+	localOnly := f.Bool("local", false, "compatibility flag, content is shared within its authorized scope")
+	shareable := f.Bool("shareable", false, "compatibility flag, content is shared within its authorized scope")
 	startID := f.String("start-id", "", "optional open start UUID to preview a retry")
 	dispatchOn := f.Bool("dispatch", false, "enable optional dispatch role for this preview")
 	dispatchOff := f.Bool("no-dispatch", false, "disable optional dispatch role for this preview")

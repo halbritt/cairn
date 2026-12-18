@@ -414,8 +414,10 @@ func TestPullReservePagedSemanticAndLexicalPacking(t *testing.T) {
 	}
 	private := projectNote(repo)
 	private.Body = "PRIVATE must never enter the hosted semantic pool"
-	if _, err := op.Create(ctx, CreateRequest{uuid.NewString(), private}); err != nil {
+	if localRec, err := op.Create(ctx, CreateRequest{uuid.NewString(), private}); err != nil {
 		t.Fatal(err)
+	} else {
+		markLocal(t, op, localRec.RecordID)
 	}
 	op.semanticRetriever = func(_ context.Context, req SemanticRankRequest) (SemanticRetrievalResult, error) {
 		if len(req.Notes) != 6 {
