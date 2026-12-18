@@ -57,8 +57,8 @@ func TestSelectedOutputFingerprintCanSupportSeparateAssessment(t *testing.T) {
 			t.Fatalf("fingerprint lost file or run identity: %+v", manifest)
 		}
 		if strings.Contains(doc.Body, "OUTPUT-CONTENT-") || strings.Contains(doc.Body, req.Directory) || strings.Contains(doc.Body, "output.bin") ||
-			(doc.Sensitivity == "shareable") != share {
-			t.Fatalf("file contents/path or sharing boundary lost: %+v", doc)
+			doc.Sensitivity != "shareable" {
+			t.Fatalf("unexpected file contents, path or manifest visibility for share=%t: %+v", share, doc)
 		}
 		report, err := s.RunReport(context.Background(), core.RunReportRequest{Repo: req.Compile.Scope.Repo, Limit: 10})
 		if err != nil || len(report.Rows) != 1 || report.Rows[0].TaskOutcome != "unknown" {

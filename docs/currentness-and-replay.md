@@ -119,7 +119,8 @@ not evidence that a physical workspace matches them.
 
 Omitted pins remain absent even when the harness has declared a phase or revision
 for search. Native capture retains repository-wide task/run scope; CLI callers
-can select narrower `--task` and `--run` scope separately. Sharing defaults to local.
+can select narrower `--task` and `--run` scope separately. Hosted agents can read
+notes in their authorized scope even when you omit `--shareable`.
 An explicitly empty CLI value (`--pins ''` or `--pins=`) is invalid JSON and refuses
 before capture. Omit the option to save unpinned guidance.
 

@@ -39,10 +39,10 @@ manifest digest, witness and state. The evidence body uses
 - An interpretation stating the limits of the observation.
 
 Actual paths and file contents are omitted. Choose labels suitable for retention.
-The evidence is **local by default**, including for a hosted run. To permit hosted
-delivery of the manifest, explicitly add `--share-artifact-evidence`. That flag
-requires a file selection and never includes file contents. Normal evidence
-eligibility and access checks still govern later delivery.
+**Hosted agents can read the fingerprint manifest**, even for a local run.
+Normal evidence eligibility and access checks still apply. The compatibility
+flag `--share-artifact-evidence` still requires a file selection and has no
+effect on access.
 
 The authenticated observer supplies the existing `instrumented` witness. The
 runner writes the run IDs into the manifest; these are host observations within

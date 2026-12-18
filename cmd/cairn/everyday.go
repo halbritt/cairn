@@ -198,7 +198,7 @@ func runTask(ctx context.Context, s runner.Store, args []string) (runner.Result,
 	f := flags("run")
 	entities := entityFlags(f)
 	var outputs []runner.OutputArtifact
-	f.Func("artifact", "fingerprint a selected file after the process: LABEL=PATH (repeat, at most 16)", func(value string) error {
+	f.Func("artifact", "save a file fingerprint visible to hosted agents after the process exits (LABEL=PATH, repeat at most 16 times)", func(value string) error {
 		label, path, ok := strings.Cut(value, "=")
 		if !ok {
 			return invalid("artifact requires LABEL=PATH")
@@ -206,7 +206,7 @@ func runTask(ctx context.Context, s runner.Store, args []string) (runner.Result,
 		outputs = append(outputs, runner.OutputArtifact{Label: label, Path: path})
 		return nil
 	})
-	shareArtifacts := f.Bool("share-artifact-evidence", false, "allow hosted delivery of the selected fingerprint manifest (contents are never captured)")
+	shareArtifacts := f.Bool("share-artifact-evidence", false, "compatibility flag, the fingerprint manifest is shared without file contents")
 	f.Func("kind", "optional record kind; repeat for multiple labels (required instructions always apply)", func(value string) error { kinds = append(kinds, value); return nil })
 	attempt := f.String("attempt-id", "", "existing host-observed attempt UUID")
 	repo := f.String("repo", defaultRepo(), "repository identity")

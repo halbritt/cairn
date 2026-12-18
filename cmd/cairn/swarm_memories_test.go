@@ -43,7 +43,14 @@ func TestSwarmMemoriesSessionAndScope(t *testing.T) {
 	reader := &memoryFixture{}
 	s.server.memories = reader
 	for _, path := range []string{"/memories", "/memories.css", "/memories.js"} {
-		resp, _ := s.do("GET", path, nil, nil)
+		resp, raw := s.do("GET", path, nil, nil)
+		if path == "/memories.js" {
+			for _, legacy := range []string{"record.sensitivity", "page.local", "Local only", "Shareable memories only"} {
+				if strings.Contains(string(raw), legacy) {
+					t.Errorf("memory view still presents retired visibility labels: %s", legacy)
+				}
+			}
+		}
 		if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s: %d", path, resp.StatusCode)
 		}

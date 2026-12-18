@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/halbritt/cairn/core"
@@ -98,6 +99,11 @@ func TestCompactAllToolProfilePreservesFullMCPContract(t *testing.T) {
 	}
 	if len(full) != 10 || len(compact) != len(full) {
 		t.Fatalf("profile changed tool availability: full=%d compact=%d", len(full), len(compact))
+	}
+	for profile, tools := range map[string]map[string]mcp.Tool{"full": full, "compact/2": compact} {
+		if !strings.Contains(tools["cairn_edit"].Description, "ignores sensitivity") {
+			t.Errorf("%s edit help omits compatibility behavior", profile)
+		}
 	}
 	fullBytes, compactBytes := 0, 0
 	for name, previous := range full {

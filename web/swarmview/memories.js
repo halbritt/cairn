@@ -8,7 +8,6 @@
     hour: "numeric", minute: "2-digit",
   });
   const label = (s) => s[0].toUpperCase() + s.slice(1);
-  const access = (s) => s === "shareable" ? "Shareable" : "Local only";
   const api = (path, options) => fetch("/api/" + path, {
     cache: "no-store", mode: "same-origin", redirect: "error", ...options,
   });
@@ -84,7 +83,6 @@
     el("stamp").textContent = [
       date.format(new Date(record.written_at)),
       "Version " + record.version,
-      access(record.sensitivity),
     ].join(" · ");
     el("body").textContent = record.body;
     const metadata = el("metadata");
@@ -144,7 +142,6 @@
     button.append(
       node("span", label(record.kind), "kind"),
       node("span", record.summary, "preview"),
-      node("span", access(record.sensitivity), "access " + record.sensitivity),
       time,
     );
     button.onclick = () => openDetail(button, record.version);
@@ -171,9 +168,7 @@
       query = q;
       offset = start;
       nextOffset = page.next_offset;
-      el("visibility").textContent = page.local
-        ? "Local and shareable memories · Newest first"
-        : "Shareable memories only · Newest first";
+      el("visibility").textContent = "Memories in this collection · Newest first";
       const kinds = new Set(page.kinds);
       if (filter) kinds.add(filter);
       kind.replaceChildren(new Option("All kinds", ""));

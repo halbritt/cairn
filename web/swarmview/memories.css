@@ -85,12 +85,12 @@ h1, h2 {
   font: normal clamp(36px, 4vw, 48px)/1.1 Georgia, serif;
   letter-spacing: -.03em;
 }
-#visibility, #stamp, #count, time, .access, dt {
+#visibility, #stamp, #count, time, dt {
   color: var(--muted);
   font-size: .9rem;
 }
 #visibility, #status, #notice { margin-top: 8px; }
-#notice, #status, .access.local { color: var(--amber); }
+#notice, #status { color: var(--amber); }
 form { margin: 20px 0; }
 input { flex: 1; }
 #login { max-width: 620px; }
@@ -121,8 +121,8 @@ ol {
 li + li { border-top: 1px solid var(--rule); }
 #results button {
   display: grid;
-  grid-template-columns: 7rem minmax(0, 1fr) 6rem 12rem;
-  grid-template-areas: "kind preview access time";
+  grid-template-columns: 7rem minmax(0, 1fr) 12rem;
+  grid-template-areas: "kind preview time";
   align-items: baseline;
   gap: 6px 14px;
   width: 100%;
@@ -138,7 +138,6 @@ li + li { border-top: 1px solid var(--rule); }
 }
 .kind { grid-area: kind; font-weight: 650; color: var(--green); }
 time { grid-area: time; text-align: right; text-wrap: balance; }
-.access { grid-area: access; text-align: right; }
 .preview {
   grid-area: preview;
   display: -webkit-box;
@@ -150,7 +149,6 @@ time { grid-area: time; text-align: right; text-wrap: balance; }
   grid-template-columns: auto 1fr;
   grid-template-areas: "kind time" "preview preview";
 }
-.reading .access { display: none; }
 #detail {
   align-self: start;
   overflow-y: auto;
@@ -183,8 +181,8 @@ dd { font: .9rem/1.55 ui-monospace, monospace; }
 @media (max-width: 850px) {
   #library { grid-template-columns: minmax(0, 1fr); }
   #results button {
-    grid-template-columns: auto 1fr auto;
-    grid-template-areas: "kind access time" "preview preview preview";
+    grid-template-columns: auto 1fr;
+    grid-template-areas: "kind time" "preview preview";
   }
   .reading #index { display: none; }
   #detail { max-height: none; overflow: visible; }
@@ -202,9 +200,8 @@ dd { font: .9rem/1.55 ui-monospace, monospace; }
   #previous { margin-right: auto; }
   #results button {
     grid-template-columns: max-content minmax(0, 1fr);
-    grid-template-areas: "kind time" "preview preview" "access access";
+    grid-template-areas: "kind time" "preview preview";
     padding: 12px;
   }
-  .access { text-align: left; }
   ol { max-height: none; }
 }
