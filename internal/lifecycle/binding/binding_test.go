@@ -73,6 +73,34 @@ func validProfiles(t *testing.T) configurationProfiles {
 		}}
 }
 
+// TestActivatedInboxProfiles covers the gate after activation. A disabled
+// invocation can reach the ordinary body without exercising this gate.
+func TestActivatedInboxProfiles(t *testing.T) {
+	for _, harness := range []string{"codex", "claude", "opencode"} {
+		for _, mode := range []string{"agent_tools", "ambient", ""} {
+			in := validProfiles(t)
+			in.Memory.Set("harness", value.Text(harness))
+			in.Coordinators[0].Set("harness", value.Text(harness))
+			if mode == "" {
+				in.Memory = in.Memory.Without("recall_mode")
+			} else {
+				in.Memory.Set("recall_mode", value.Text(mode))
+			}
+			for _, current := range []*value.Value{in.Memory, in.Coordinators[0]} {
+				in.Current = current
+				err := validateConfigurationProfiles(in)
+				if mode == "agent_tools" && harness != "opencode" {
+					if err != nil {
+						t.Errorf("%s %q: %v", harness, mode, err)
+					}
+				} else if err == nil || err.Error() != incompatibleProfile().Error() {
+					t.Errorf("%s %q: expected incompatible profile, got %v", harness, mode, err)
+				}
+			}
+		}
+	}
+}
+
 func TestConfigurationCompatibilityRetainsTypesAndDictionaryMembership(t *testing.T) {
 	in := validProfiles(t)
 	if err := validateConfigurationProfiles(in); err != nil {

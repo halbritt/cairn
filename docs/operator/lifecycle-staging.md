@@ -496,6 +496,17 @@ routes rows as follows:
 | Other memory rows, including bound ambient or default recall, bound Claude tool rows outside `agent_tools`, every bound OpenCode memory row, and an unbound memory profile selected with a bound coordination profile | Refused: a Go-only generation has no retained Python caller. |
 | Agy ordinary memory hook | Not installed; this tool adds none. |
 
+An [activated inbox binding](../../internal/lifecycle/binding/binding.go)
+requires Codex or Claude with explicit `agent_tools` recall and native
+delivery. This constraint also applied before the Python engine was
+removed. An event may pass the checked host's event and timeout checks
+and still fail profile validation. A disabled binding can enter the
+ordinary memory body without passing the activated profile checks.
+That fallback does not qualify the profile for a bound hook plan.
+For OpenCode or ambient recall, stage an unbound selection with every
+profile unbound. Keep an existing bound installation pinned until its
+replacement has been verified.
+
 The [checked memory host](../../internal/lifecycle/memoryhost/bound.go) admits
 only the two Claude `agent_tools` tool rows at H=13 before using the existing
 activation, body and post-body check.
