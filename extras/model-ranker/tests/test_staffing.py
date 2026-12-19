@@ -304,3 +304,20 @@ class StaffingTests(unittest.TestCase):
                 result = preview([self.build], [replace(qualified, route=route)],
                                  quotas, **self.inputs)
                 self.assertFalse(result.admission)
+
+    def test_malformed_routes_and_families_cannot_authorize_a_team(self):
+        roles = [self.build, Role("review", ("reviewer",))]
+        reviewer = candidate("reviewer", "r", "separate")
+        quotas = {"shared": self.quota, "separate": self.quota}
+        inputs = {**self.inputs, "distinct_models": (("build", "review"),)}
+        expected = preview(roles, [self.top, reviewer], quotas, **inputs)
+        self.assertTrue(expected.admission)
+        for field, values in (
+            ("route", (None, 1, "subscription: a", "subscription:a b", "subscription:a\n", "subscription:a\x00")),
+            ("model_family", (None, 1, " ", " unknown ", " top ", "top\n", "t\x00op")),
+        ):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    team = [self.top, replace(reviewer, **{field: value})]
+                    self.assertFalse(preview(roles, team, quotas, **inputs).admission)
+                    self.assertFalse(revalidate(expected, roles, team, quotas, **inputs).admission)

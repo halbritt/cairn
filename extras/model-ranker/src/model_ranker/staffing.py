@@ -71,10 +71,15 @@ def _identity(candidate: Candidate) -> tuple[str, str, str, str]:
     return candidate.slot, candidate.harness, candidate.account, candidate.model
 
 
+def _valid_id(value: object) -> bool:
+    return (isinstance(value, str) and bool(value) and value.isprintable()
+            and not any(c.isspace() for c in value))
+
+
 def _ineligible(role: Role, candidate: Candidate) -> str | None:
     route = candidate.route
     subscription = route == "subscription" or (
-        route.startswith("subscription:") and bool(route.removeprefix("subscription:").strip())
+        _valid_id(route) and route.startswith("subscription:") and route != "subscription:"
     )
     if not subscription or role.name not in candidate.authorized_roles:
         return "subscription route is not authorized"
@@ -141,12 +146,15 @@ def preview(
             if reason:
                 skipped.append(Skip(role.name, candidate, reason))
                 continue
-            if role.name in review_roles and candidate.model_family.casefold() in {
-                "", "unknown", "auto", "default", "unspecified", "none", "n-a",
-            }:
+            if role.name in review_roles and (
+                not _valid_id(candidate.model_family)
+                or candidate.model_family.casefold() in {
+                    "unknown", "auto", "default", "unspecified", "none", "n-a",
+                }
+            ):
                 skipped.append(Skip(role.name, candidate, "model identity unknown for cross-model review"))
                 continue
-            if not candidate.demand or not candidate.model_family or any(
+            if not candidate.demand or not _valid_id(candidate.model_family) or any(
                 not pool or type(units) is not int or units <= 0
                 for pool, units in candidate.demand
             ):
