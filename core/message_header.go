@@ -41,7 +41,7 @@ func ValidateEventSummary(summary string) error {
 		return failure("INVALID_REQUEST", "event summary cannot be blank")
 	}
 	if len(summary) > MaxEventSummaryBytes {
-		return failure("INVALID_REQUEST", fmt.Sprintf("event summary must be at most %d UTF-8 bytes", MaxEventSummaryBytes))
+		return failure("INVALID_REQUEST", fmt.Sprintf("event summary is %d UTF-8 bytes; the limit is %d", len(summary), MaxEventSummaryBytes))
 	}
 	return nil
 }

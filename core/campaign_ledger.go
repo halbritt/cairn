@@ -476,7 +476,7 @@ func (s *Store) SetCampaignLedgerItem(ctx context.Context, req SetCampaignLedger
 			return empty, failure("INVALID_REQUEST", "invalid UTF-8 text in detail")
 		}
 		if len(*req.Detail) > MaxCampaignLedgerDetailLen {
-			return empty, failure("BUDGET_REFUSED", "detail exceeds 2048-byte limit")
+			return empty, failure("BUDGET_REFUSED", fmt.Sprintf("detail is %d bytes; the limit is %d", len(*req.Detail), MaxCampaignLedgerDetailLen))
 		}
 	}
 	if req.EventID != "" && validID(req.EventID) != nil {
@@ -516,7 +516,7 @@ func (s *Store) SetCampaignLedgerItem(ctx context.Context, req SetCampaignLedger
 				return empty, failure("INVALID_REQUEST", "invalid UTF-8 text in "+f.label)
 			}
 			if len(*f.v) > f.max {
-				return empty, failure("BUDGET_REFUSED", f.label+" exceeds its byte limit")
+				return empty, failure("BUDGET_REFUSED", fmt.Sprintf("%s is %d bytes; the limit is %d", f.label, len(*f.v), f.max))
 			}
 		}
 		if req.CloseReason != nil && strings.ContainsAny(*req.CloseReason, "\r\n") {

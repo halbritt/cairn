@@ -380,7 +380,7 @@ func (s *Store) HandoffCampaignCoordinator(ctx context.Context, req HandoffCampa
 			return empty, failure("INVALID_REQUEST", "invalid UTF-8 text in handoff note")
 		}
 		if len(req.Note) > MaxCampaignHandoffNoteLen {
-			return empty, failure("BUDGET_REFUSED", "handoff note exceeds 8192-byte limit")
+			return empty, failure("BUDGET_REFUSED", fmt.Sprintf("handoff note is %d bytes; the limit is %d", len(req.Note), MaxCampaignHandoffNoteLen))
 		}
 	}
 	callerSession := s.session

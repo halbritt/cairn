@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +112,65 @@ func TestEventSummaryHeaderPersistenceAndValidation(t *testing.T) {
 	if reissued.Summary != ev.Summary || reissued.ExpectBy == nil || !reissued.ExpectBy.Equal(due) {
 		t.Fatalf("ReissueEvent lost header fields: %+v", reissued)
 	}
+}
+
+// TestOverLengthRefusalsStateByteCounts checks that each over-length refusal
+// names the actual and the allowed byte count. The checks run before any
+// database access, so a Store without a pool is enough.
+func TestOverLengthRefusalsStateByteCounts(t *testing.T) {
+	ctx := context.Background()
+	const repo = "cairn-overlength-test"
+	s := &Store{channel: Channel{Principal: "agent/overlength", Repo: repo}}
+	dest := Destination{Name: "hosted"}
+	requireRefusal := func(t *testing.T, err error, code string, counts ...string) {
+		t.Helper()
+		if Code(err) != code {
+			t.Fatalf("code = %q, want %q (err %v)", Code(err), code, err)
+		}
+		var e *Error
+		if !errors.As(err, &e) {
+			t.Fatalf("error %v is not *Error", err)
+		}
+		for _, n := range counts {
+			if !strings.Contains(e.Message, n) {
+				t.Fatalf("message %q does not contain %q", e.Message, n)
+			}
+		}
+	}
+
+	t.Run("event summary", func(t *testing.T) {
+		summary := strings.Repeat("a", 279) + "é"
+		requireRefusal(t, ValidateEventSummary(summary), "INVALID_REQUEST", "281", "280")
+	})
+
+	ledger := func(kind, key string) SetCampaignLedgerItemRequest {
+		return SetCampaignLedgerItemRequest{RequestID: uuid.NewString(), Repo: repo, Campaign: "overlength", Kind: kind, ItemKey: key}
+	}
+
+	t.Run("ledger detail", func(t *testing.T) {
+		req := ledger("assignment", "slice-1")
+		detail := strings.Repeat("a", 2047) + "é"
+		req.Detail = &detail
+		_, err := s.SetCampaignLedgerItem(ctx, req, dest)
+		requireRefusal(t, err, "BUDGET_REFUSED", "2049", "2048")
+	})
+
+	t.Run("handoff note", func(t *testing.T) {
+		_, err := s.HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
+			RequestID: uuid.NewString(), Repo: repo, Campaign: "overlength",
+			Successor: &AgentSessionRef{AgentID: uuid.NewString(), ExecutionID: uuid.NewString()},
+			Note:      strings.Repeat("a", 8193),
+		}, dest)
+		requireRefusal(t, err, "BUDGET_REFUSED", "8193", "8192")
+	})
+
+	t.Run("constraint close_reason", func(t *testing.T) {
+		req := ledger("constraint", "rule-1")
+		reason := strings.Repeat("a", 281)
+		req.CloseReason = &reason
+		_, err := s.SetCampaignLedgerItem(ctx, req, dest)
+		requireRefusal(t, err, "BUDGET_REFUSED", "close_reason", "281", "280")
+	})
 }
 
 func TestPublishEventRequiresSummaryOver280Bytes(t *testing.T) {
