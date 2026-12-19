@@ -102,9 +102,11 @@ func executeCodexTurn(ctx context.Context, conn *wake.CodexAppConn, cfg Config, 
 		return err
 	}
 	res, err := conn.WaitTurn(ctx, threadID, turnID, timeout)
-	// A transport failure must not turn a provider stop into a generic
-	// launch error that could be treated as retryable capacity.
-	if res.ProviderQuota {
+	// Preserve a provider stop on turn failure or a broken transport.
+	// A caller cancellation follows the normal context cleanup path.
+	providerStop := res.ProviderQuota &&
+		(res.TerminalClass == "failed" || (res.TerminalClass == "" && err != nil && ctx.Err() == nil))
+	if providerStop {
 		state.absorbHookSessionForCleanup(threadID)
 		code := res.FailureCode
 		if code != "authentication_failed" && code != "quota_exhausted" {

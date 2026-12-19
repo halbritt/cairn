@@ -1008,6 +1008,12 @@ func TestCodexCampaignFailureAfterLargeNotification(t *testing.T) {
 	}
 }
 
+func TestCodexCampaignRetryNoticeDoesNotMarkProviderUnavailable(t *testing.T) {
+	for _, mode := range []string{"recovered", "cancelled"} {
+		t.Run(mode, func(t *testing.T) { runCodexFirstTurn(t, mode) })
+	}
+}
+
 func runCodexFirstTurn(t *testing.T, mode string) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -1098,6 +1104,11 @@ while True:
         if mode=="quota-disconnect":
             send_frame(conn, {"method":"error","params":{"threadId":"thr-401","turnId":"turn-401","error":{"message":"usage limit reached private-fixture-data"}}})
             break
+        if mode in ("recovered", "cancelled"):
+            send_frame(conn, {"method":"error","params":{"threadId":"thr-401","turnId":"turn-401","willRetry":True,"error":{"message":"HTTP 429 rate limit"}}})
+            status = "completed" if mode == "recovered" else "interrupted"
+            send_frame(conn, {"method":"turn/completed","params":{"threadId":"thr-401","turn":{"id":"turn-401","status":status}}})
+            break
         send_frame(conn, {"method": "turn/failed", "params": {"threadId": "thr-401", "turn": {"id": "turn-401"}, "error": {"message": "HTTP 401 unauthorized", "code": "http_connection_failed_401"}}})
         break
 `
@@ -1119,6 +1130,9 @@ while True:
 		t.Fatal(err)
 	}
 	api := &fakeAPI{}
+	if mode == "recovered" {
+		api.readyErr = &core.Error{Code: "AGENT_STOPPED"}
+	}
 	interrupted := &interruptedBind{fakeAPI: api}
 	result := make(chan error, 1)
 	go func() {
@@ -1139,6 +1153,19 @@ while True:
 	if mode == "early" {
 		if len(interrupted.ids) != 2 || interrupted.ids[0] == "" || interrupted.ids[0] != interrupted.ids[1] || len(api.binds) != 1 || len(api.fails) != 1 || api.fails[0]["code"] != "authentication_failed" {
 			t.Fatalf("bind IDs=%v binds=%v failures=%v err=%v", interrupted.ids, api.binds, api.fails, err)
+		}
+		return
+	}
+	if mode == "recovered" || mode == "cancelled" {
+		if mode == "recovered" {
+			if err != nil || len(api.binds) != 1 || len(api.fails) != 0 || len(api.leaves) != 0 {
+				t.Fatalf("recovered turn did not continue: binds=%v failures=%v leaves=%v err=%v", api.binds, api.fails, api.leaves, err)
+			}
+		} else if err == nil || err.Error() != "codex turn cancelled" || len(api.fails) != 1 || api.fails[0]["code"] != "role_run_failed" {
+			t.Fatalf("cancelled turn got failures=%v err=%v", api.fails, err)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.StateDirectory, "health-alerts", attemptID+".json")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected provider alert: stat error = %v", err)
 		}
 		return
 	}

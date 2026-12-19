@@ -1,6 +1,7 @@
 package wake
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,7 @@ type CodexTurnResult struct {
 	TerminalClass  string // "completed", "failed", "cancelled"
 	FailureCode    string
 	FailureMessage string
-	ProviderQuota  bool
+	ProviderQuota  bool // provider failure on a failed turn or interrupted transport
 }
 
 func OpenCodexAppServer(ctx context.Context, endpoint string, process ProcessRef, clientName string) (*CodexAppConn, error) {
@@ -135,12 +136,10 @@ func (r campaignReader) Read(p []byte) (int, error) {
 		if err := r.ctx.Err(); err != nil {
 			return 0, err
 		}
-		left := r.deadline.Sub(r.now())
-		if left <= 0 {
-			return 0, context.DeadlineExceeded
-		}
+		now := r.now()
+		left := r.deadline.Sub(now)
 		if d, ok := r.ctx.Deadline(); ok {
-			left = min(left, time.Until(d))
+			left = min(left, d.Sub(now))
 		}
 		if left <= 0 {
 			return 0, context.DeadlineExceeded
@@ -161,31 +160,68 @@ func (r campaignReader) Read(p []byte) (int, error) {
 type codexTurnNotice struct {
 	Method string
 	Params struct {
-		ThreadID string
-		TurnID   string
+		ThreadID  string
+		TurnID    json.RawMessage
+		WillRetry json.RawMessage
 		codexProblem
-		Turn struct {
-			ID     string
-			Status string
-			codexProblem
-		}
+		Turn codexTurnDetails
 	}
+}
+
+type codexTurnDetails struct {
+	ID     json.RawMessage
+	Status json.RawMessage
+	codexProblem
+}
+
+// Some notices carry the turn ID in params. An unexpected type for the
+// optional nested turn must not prevent those notices from being decoded.
+func (t *codexTurnDetails) UnmarshalJSON(data []byte) error {
+	*t = codexTurnDetails{}
+	if data[0] != '{' {
+		return nil
+	}
+	type fields codexTurnDetails
+	return json.Unmarshal(data, (*fields)(t))
 }
 
 type codexProblem struct {
-	Error          map[string]any
-	Message        string
-	Code           any
-	CodexErrorInfo any
+	Error          json.RawMessage
+	Message        json.RawMessage
+	Code           json.RawMessage
+	CodexErrorInfo json.RawMessage
+}
+
+func codexNoticeString(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 || raw[0] == 'n' {
+		return "", true
+	}
+	if raw[0] != '"' {
+		return "", false
+	}
+	var text string
+	err := json.Unmarshal(raw, &text)
+	return text, err == nil
+}
+
+func (p codexProblem) fields() map[string]any {
+	message, _ := codexNoticeString(p.Message)
+	code, _ := codexNoticeString(p.Code)
+	info, _ := codexNoticeString(p.CodexErrorInfo)
+	return map[string]any{"message": message, "code": code, "codexErrorInfo": info}
 }
 
 func (r *CodexTurnResult) observeProblem(p codexProblem) {
-	code, text, quota := classifyCodexErrorParams(map[string]any{
-		"message": p.Message, "code": p.Code, "codexErrorInfo": p.CodexErrorInfo,
-	})
-	if p.Error != nil {
-		code, text, quota = classifyCodexErrorParams(p.Error)
+	fields := p.fields()
+	if len(p.Error) > 0 && p.Error[0] == '{' {
+		var nested codexProblem
+		if json.Unmarshal(p.Error, &nested) == nil {
+			fields["error"] = nested.fields()
+		}
+	} else if text, ok := codexNoticeString(p.Error); ok {
+		fields["error"] = text
 	}
+	code, text, quota := classifyCodexErrorParams(fields)
 	if r.ProviderQuota && !quota {
 		return
 	}
@@ -203,6 +239,7 @@ func (a *CodexAppConn) WaitTurn(ctx context.Context, threadID, turnID string, ti
 	if threadID == "" || turnID == "" {
 		return out, &CodexQueueError{Message: "native Codex requires a thread and turn id"}
 	}
+	transportProblem, turnProblem := out, out
 	r := campaignReader{ctx: ctx, ws: a.ws, now: a.now, deadline: a.now().Add(timeout)}
 	for {
 		raw, err := a.ws.recvTextFrom(r, codexCampaignMessageBytes)
@@ -213,7 +250,7 @@ func (a *CodexAppConn) WaitTurn(ctx context.Context, threadID, turnID string, ti
 			if errors.Is(err, context.DeadlineExceeded) {
 				return out, errors.New("timed out waiting for codex turn completion")
 			}
-			return out, err
+			return transportProblem, err
 		}
 		var msg codexTurnNotice
 		if json.Unmarshal(raw, &msg) != nil {
@@ -226,24 +263,38 @@ func (a *CodexAppConn) WaitTurn(ctx context.Context, threadID, turnID string, ti
 			return out, errors.New("timed out waiting for codex turn completion")
 		}
 		p := msg.Params
-		if p.ThreadID != threadID || (p.Turn.ID == "" && p.TurnID == "") ||
-			(p.Turn.ID != "" && p.Turn.ID != turnID) || (p.TurnID != "" && p.TurnID != turnID) {
+		if p.ThreadID != threadID {
+			continue
+		}
+		nestedID, nestedIDOK := codexNoticeString(p.Turn.ID)
+		directID, directIDOK := codexNoticeString(p.TurnID)
+		if !nestedIDOK || !directIDOK || (nestedID != "" && nestedID != turnID) || (directID != "" && directID != turnID) {
+			continue
+		}
+		matchesTurn := nestedID == turnID || directID == turnID
+		if msg.Method == "error" {
+			// The v2 protocol includes a turn ID on every error notice.
+			// Accept an unscoped error on this thread as a transport diagnostic
+			// only. An explicit retry also says nothing about a later failure.
+			transportProblem.observeProblem(p.codexProblem)
+			if matchesTurn && string(p.WillRetry) != "true" {
+				turnProblem.observeProblem(p.codexProblem)
+			}
+			continue
+		}
+		if !matchesTurn {
 			continue
 		}
 		switch msg.Method {
-		case "error":
-			out.observeProblem(p.codexProblem)
-		case "turn/failed", "turn/cancelled":
-			out.TerminalClass = strings.TrimPrefix(msg.Method, "turn/")
-			out.observeProblem(p.codexProblem)
-			out.observeProblem(p.Turn.codexProblem)
-			return out, nil
+		case "turn/failed":
+			out.TerminalClass = "failed"
+		case "turn/cancelled":
+			out.TerminalClass = "cancelled"
 		case "turn/completed":
-			switch p.Turn.Status {
+			status, _ := codexNoticeString(p.Turn.Status)
+			switch status {
 			case "failed":
 				out.TerminalClass = "failed"
-				out.observeProblem(p.codexProblem)
-				out.observeProblem(p.Turn.codexProblem)
 			case "interrupted", "cancelled":
 				out.TerminalClass = "cancelled"
 			case "completed":
@@ -251,8 +302,18 @@ func (a *CodexAppConn) WaitTurn(ctx context.Context, threadID, turnID string, ti
 			default:
 				return out, &CodexQueueError{Message: "native Codex returned an unknown turn status"}
 			}
-			return out, nil
+		default:
+			continue
 		}
+		if out.TerminalClass == "failed" {
+			out.observeProblem(p.codexProblem)
+			out.observeProblem(p.Turn.codexProblem)
+			if out.FailureCode == "" && out.FailureMessage == "" {
+				turnProblem.TerminalClass = "failed"
+				return turnProblem, nil
+			}
+		}
+		return out, nil
 	}
 }
 
@@ -280,18 +341,24 @@ func extractThreadID(res map[string]any) (string, error) {
 	return id, nil
 }
 
-func classifyCodexErrorParams(m map[string]any) (string, string, bool) {
-	if m == nil {
-		return "", "", false
-	}
-	errObj, _ := m["error"].(map[string]any)
-	if errObj == nil {
-		errObj = m
-	}
-	msg, _ := errObj["message"].(string)
-	code, _ := errObj["code"].(string)
-	if info, ok := errObj["codexErrorInfo"].(string); ok && code == "" {
+func codexProblemFields(m map[string]any) (msg, code string) {
+	msg, _ = m["message"].(string)
+	code, _ = m["code"].(string)
+	if info, ok := m["codexErrorInfo"].(string); ok && code == "" {
 		code = info
+	}
+	return msg, code
+}
+
+func classifyCodexErrorParams(m map[string]any) (string, string, bool) {
+	msg, code := codexProblemFields(m)
+	switch nested := m["error"].(type) {
+	case string:
+		msg = cmp.Or(nested, msg)
+	case map[string]any:
+		nestedMsg, nestedCode := codexProblemFields(nested)
+		msg = cmp.Or(nestedMsg, msg)
+		code = cmp.Or(nestedCode, code)
 	}
 	low := strings.ToLower(msg + " " + code)
 	auth := codexHTTP401Pattern.MatchString(low) ||

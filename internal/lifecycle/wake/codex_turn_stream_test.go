@@ -174,3 +174,144 @@ func TestCodexCampaignTurnOutcomes(t *testing.T) {
 		})
 	}
 }
+
+const codexRetryNotice = `{"method":"error","params":{"threadId":"thread","turnId":"wanted","willRetry":true,"error":{"message":"HTTP 429 rate limit"}}}`
+
+func TestCodexCampaignRetryNoticeThenOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, notice, class, code, message string
+	}{
+		{"completed", terminalForTurn, "completed", "", ""},
+		{"cancelled", `{"method":"turn/cancelled","params":{"threadId":"thread","turnId":"wanted"}}`, "cancelled", "", ""},
+		{"interrupted", strings.Replace(terminalForTurn, `"completed"}}`, `"interrupted"}}`, 1), "cancelled", "", ""},
+		{"unrelated failure", `{"method":"turn/failed","params":{"threadId":"thread","turnId":"wanted","message":"worker failed"}}`, "failed", "", "worker failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := campaignSocketFixture(bytes.NewReader(codexWire(t, codexRetryNotice, tc.notice)))
+			got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+			if err != nil || got.TerminalClass != tc.class || got.ProviderQuota || got.FailureCode != tc.code || got.FailureMessage != tc.message {
+				t.Fatalf("retry notice contaminated terminal result: %+v, %v", got, err)
+			}
+		})
+	}
+
+	t.Run("context cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		app := campaignSocketFixture(&codexReadPause{
+			before: bytes.NewReader(codexWire(t, codexRetryNotice)),
+			after:  bytes.NewReader(nil),
+			pause:  cancel,
+		})
+		got, err := app.WaitTurn(ctx, "thread", "wanted", time.Second)
+		if !errors.Is(err, context.Canceled) || got.TerminalClass != "" || got.ProviderQuota || got.FailureCode != "" || got.FailureMessage != "" {
+			t.Fatalf("retry notice contaminated context cancellation: %+v, %v", got, err)
+		}
+	})
+
+	t.Run("disconnected", func(t *testing.T) {
+		app := campaignSocketFixture(bytes.NewReader(codexWire(t, codexRetryNotice)))
+		got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+		if !errors.Is(err, io.EOF) || got.TerminalClass != "" || !got.ProviderQuota || got.FailureCode != "quota_exhausted" {
+			t.Fatalf("lost retry notice on disconnect: %+v, %v", got, err)
+		}
+	})
+
+	t.Run("failed after provider stopped retrying", func(t *testing.T) {
+		notice := strings.Replace(codexRetryNotice, `"willRetry":true`, `"willRetry":false`, 1)
+		failed := `{"method":"turn/failed","params":{"threadId":"thread","turnId":"wanted"}}`
+		app := campaignSocketFixture(bytes.NewReader(codexWire(t, notice, failed)))
+		got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+		if err != nil || got.TerminalClass != "failed" || !got.ProviderQuota || got.FailureCode != "quota_exhausted" {
+			t.Fatalf("lost final provider notice on failed turn: %+v, %v", got, err)
+		}
+	})
+}
+
+func TestCodexCampaignTerminalWithMalformedDetails(t *testing.T) {
+	t.Run("string error", func(t *testing.T) {
+		text := `{"method":"turn/failed","params":{"threadId":"thread","turn":{"id":"wanted"},"error":"HTTP 401 unauthorized"}}`
+		app := campaignSocketFixture(bytes.NewReader(codexWire(t, text, terminalForTurn)))
+		got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+		if err != nil || got.TerminalClass != "failed" || !got.ProviderQuota || got.FailureCode != "authentication_failed" {
+			t.Fatalf("string error lost the failed terminal: %+v, %v", got, err)
+		}
+	})
+
+	t.Run("numeric status", func(t *testing.T) {
+		text := strings.Replace(terminalForTurn, `"status":"completed"`, `"status":200`, 1)
+		app := campaignSocketFixture(bytes.NewReader(codexWire(t, codexRetryNotice, text, terminalForTurn)))
+		got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+		if err == nil || err.Error() != "native Codex returned an unknown turn status" || got.TerminalClass != "" || got.ProviderQuota {
+			t.Fatalf("numeric status did not immediately produce an outcome error: %+v, %v", got, err)
+		}
+	})
+
+	t.Run("malformed optional turn object", func(t *testing.T) {
+		text := `{"method":"turn/cancelled","params":{"threadId":"thread","turnId":"wanted","turn":false,"message":7}}`
+		app := campaignSocketFixture(bytes.NewReader(codexWire(t, text, terminalForTurn)))
+		got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+		if err != nil || got.TerminalClass != "cancelled" || got.ProviderQuota {
+			t.Fatalf("malformed turn details hid cancellation: %+v, %v", got, err)
+		}
+	})
+}
+
+func TestCodexCampaignProviderNoticeWithoutTurnID(t *testing.T) {
+	const notice = `{"method":"error","params":{"threadId":"thread","error":{"message":"usage limit reached"}}}`
+	for _, tc := range []struct {
+		name, text string
+		provider   bool
+	}{
+		{"same thread", notice, true},
+		{"other thread", strings.Replace(notice, `"threadId":"thread"`, `"threadId":"other"`, 1), false},
+		{"other turn", strings.Replace(notice, `"error":`, `"turnId":"old","error":`, 1), false},
+		{"malformed turn ID", strings.Replace(notice, `"error":`, `"turnId":123,"error":`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := campaignSocketFixture(bytes.NewReader(codexWire(t, tc.text)))
+			got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+			if !errors.Is(err, io.EOF) || got.ProviderQuota != tc.provider || tc.provider && got.FailureCode != "quota_exhausted" {
+				t.Fatalf("wrong provider evidence on disconnect: %+v, %v", got, err)
+			}
+		})
+	}
+
+	t.Run("unattributed at terminal", func(t *testing.T) {
+		failed := `{"method":"turn/failed","params":{"threadId":"thread","turnId":"wanted"}}`
+		app := campaignSocketFixture(bytes.NewReader(codexWire(t, notice, failed)))
+		got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+		if err != nil || got.TerminalClass != "failed" || got.ProviderQuota {
+			t.Fatalf("unscoped notice attributed to a failed turn: %+v, %v", got, err)
+		}
+	})
+}
+
+func TestCodexCampaignEmptyErrorPreservesTopLevelProblem(t *testing.T) {
+	text := `{"method":"turn/failed","params":{"threadId":"thread","turnId":"wanted","message":"HTTP 401 unauthorized","code":"http_connection_failed_401","error":{}}}`
+	app := campaignSocketFixture(bytes.NewReader(codexWire(t, text)))
+	got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+	if err != nil || got.TerminalClass != "failed" || !got.ProviderQuota || got.FailureCode != "authentication_failed" || got.FailureMessage != "HTTP 401 unauthorized" {
+		t.Fatalf("empty nested error hid the top-level problem: %+v, %v", got, err)
+	}
+}
+
+func TestCodexCampaignReadUsesInjectedClockForContextDeadline(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	app := campaignSocketFixture(strings.NewReader("x"))
+	const want = 125 * time.Millisecond
+	r := campaignReader{
+		ctx:      ctx,
+		ws:       app.ws,
+		now:      func() time.Time { return deadline.Add(-want) },
+		deadline: deadline.Add(time.Minute),
+	}
+	if n, err := r.Read(make([]byte, 1)); n != 1 || err != nil {
+		t.Fatalf("read = %d, %v", n, err)
+	}
+	if got := app.ws.conn.timeout; got != want {
+		t.Fatalf("read timeout = %v, want %v from injected clock", got, want)
+	}
+}
