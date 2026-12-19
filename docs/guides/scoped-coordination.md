@@ -409,10 +409,11 @@ An open assignment (including a ticket), decision, blocker or hold gets
 30-minute interval. A change by the holder to status, summary, detail or the
 result record or version starts a fresh 30 minutes. Supervisor edits,
 heartbeats, no-op writes, delivery links and request retries do not renew it.
-Leave, ordinary execution replacement, a database generation change or
-loss of active membership ends the grant immediately. The short online
-presence indicator is advisory. A stalled holder loses custody at the
-progress deadline even if it keeps sending heartbeats.
+An explicit leave, a stopped session, ordinary execution replacement, a
+database generation change or loss of active membership ends the grant
+immediately. The short online presence indicator is advisory. A stalled
+holder loses custody at the progress deadline even if it keeps sending
+heartbeats.
 
 A managed headless wake can change the execution ID while keeping custody.
 The store checks the same native session and bound role attempt, the role's
