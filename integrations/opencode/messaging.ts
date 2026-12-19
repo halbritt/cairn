@@ -54,8 +54,12 @@ const messagingDisallowedSummary = /[\x00-\x1f\x7f\u0080-\u009f\u061c\u200e\u200
 function validateEventSummary(summary: string | undefined) {
   if (summary === undefined || summary === "") return
   const sumLen = Buffer.byteLength(summary, "utf8")
-  if (sumLen > 280 || summary.trim() === "" || messagingDisallowedSummary.test(summary)) {
+  if (summary.trim() === "" || messagingDisallowedSummary.test(summary)) {
     throw new Error("INVALID_REQUEST: event summary must be 1-280 single-line UTF-8 bytes without control or bidi characters")
+  }
+  const maxSummaryBytes = 280
+  if (sumLen > maxSummaryBytes) {
+    throw new Error(`INVALID_REQUEST: event summary is ${sumLen} UTF-8 bytes; the limit is ${maxSummaryBytes}`)
   }
 }
 
