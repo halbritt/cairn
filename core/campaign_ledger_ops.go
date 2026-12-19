@@ -233,7 +233,33 @@ func checkActiveMember(camp TeamCampaign, caller string, isOperator bool) error 
 	return failure("AUTHORITY_DENIED", "only an active campaign member or operator can journal campaign operations")
 }
 
-func (s *Store) reserveOrLoadJournal(ctx context.Context, repo, campaign, opKey, opName, opSens, intentHash, leaseID, itemKey, itemKind, itemStatus, defaultOwner string, dest Destination, requireLeaseOnNew, needSourceReq, needReplyReq bool) (journalRecord, TeamCampaign, error) {
+// Only a fresh reservation may reject the proposed route. Existing journal
+// entries must reach the original intent check and receipt recovery path.
+type journalPlan struct {
+	requireLease    bool
+	saveSource      bool
+	reply           bool
+	destination     EventDestination
+	requestCampaign string
+}
+
+func (p journalPlan) checkRoute(campaign string) error {
+	if p.destination.Type == "agent" {
+		role, ok, err := canonicalRoleAddress(p.destination.Name)
+		if err != nil {
+			return err
+		}
+		if ok && !strings.HasPrefix(role, "role/"+campaign+"/") {
+			return failure("INVALID_REQUEST", "role destination belongs to another campaign. Use a role in the ledger campaign")
+		}
+	}
+	if p.reply && p.requestCampaign != "" && p.requestCampaign != campaign {
+		return failure("INVALID_REQUEST", "request belongs to another campaign. Use the original inbox context to complete and reply")
+	}
+	return nil
+}
+
+func (s *Store) reserveOrLoadJournal(ctx context.Context, repo, campaign, opKey, opName, opSens, intentHash, leaseID, itemKey, itemKind, itemStatus, defaultOwner string, dest Destination, plan journalPlan) (journalRecord, TeamCampaign, error) {
 	var out journalRecord
 	var camp TeamCampaign
 	tx, err := s.eventTransaction(repo).begin(ctx)
@@ -271,10 +297,13 @@ func (s *Store) reserveOrLoadJournal(ctx context.Context, repo, campaign, opKey,
 		if !camp.Active {
 			return out, camp, failure("INVALID_REQUEST", "cannot journal operations on an inactive campaign")
 		}
-		if requireLeaseOnNew && leaseID == "" {
+		if plan.requireLease && leaseID == "" {
 			return out, camp, failure("INVALID_REQUEST", "lease_id is required on initial campaign "+opName)
 		}
 		if err = s.preflightLedgerLinkTx(ctx, tx, camp, opName, itemKey, itemKind, itemStatus, defaultOwner); err != nil {
+			return out, camp, err
+		}
+		if err = plan.checkRoute(campaign); err != nil {
 			return out, camp, err
 		}
 		out.intentSHA256 = intentHash
@@ -282,12 +311,12 @@ func (s *Store) reserveOrLoadJournal(ctx context.Context, repo, campaign, opKey,
 		out.state = "reserved"
 		out.leaseID = leaseID
 		var srcReqPtr, replyReqPtr, leasePtr *string
-		if needSourceReq {
+		if plan.saveSource {
 			sID := uuid.NewString()
 			out.sourceRequestID = sID
 			srcReqPtr = &sID
 		}
-		if needReplyReq {
+		if plan.reply {
 			rID := uuid.NewString()
 			out.replyRequestID = rID
 			replyReqPtr = &rID
@@ -528,7 +557,7 @@ func (s *Store) CampaignPublish(ctx context.Context, req CampaignPublishRequest,
 		return AgentEvent{}, err
 	}
 	defOwner := defaultAssignmentOwner(normPub.Destination)
-	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "publish", opSens, intentHash, "", req.ItemKey, req.ItemKind, req.ItemStatus, defOwner, dest, false, false, false)
+	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "publish", opSens, intentHash, "", req.ItemKey, req.ItemKind, req.ItemStatus, defOwner, dest, journalPlan{destination: normPub.Destination})
 	if err != nil {
 		return AgentEvent{}, err
 	}
@@ -615,7 +644,7 @@ func (s *Store) CampaignSend(ctx context.Context, req CampaignSendRequest, dest 
 		return empty, err
 	}
 	defOwner := defaultAssignmentOwner(normPub.Destination)
-	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "send", opSens, intentHash, "", req.ItemKey, req.ItemKind, req.ItemStatus, defOwner, dest, false, true, false)
+	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "send", opSens, intentHash, "", req.ItemKey, req.ItemKind, req.ItemStatus, defOwner, dest, journalPlan{saveSource: true, destination: normPub.Destination})
 	if err != nil {
 		return empty, err
 	}
@@ -660,14 +689,18 @@ func (s *Store) CampaignSend(ctx context.Context, req CampaignSendRequest, dest 
 	}, nil
 }
 
-func (s *Store) lookupOwnedDeliverySensitivity(ctx context.Context, repo, deliveryID string, allowLocal bool) (string, error) {
-	var sens string
-	err := s.pool.QueryRow(ctx, `SELECT e.sensitivity FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE d.delivery_id=$1 AND e.repo=$2 AND d.consumer=$3 AND (e.sensitivity='shareable' OR $4)`,
-		deliveryID, repo, s.channel.Principal, allowLocal).Scan(&sens)
+// Read the immutable request scope under the same ownership and destination
+// filters as sensitivity. Personal requests have no required campaign.
+func (s *Store) ownedDeliveryScope(ctx context.Context, repo, deliveryID string, allowLocal bool) (sensitivity, requestCampaign string, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT e.sensitivity,
+        CASE WHEN e.kind='request' THEN COALESCE(e.campaign,'') ELSE '' END
+        FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id)
+        WHERE d.delivery_id=$1 AND e.repo=$2 AND d.consumer=$3 AND (e.sensitivity='shareable' OR $4)`,
+		deliveryID, repo, s.channel.Principal, allowLocal).Scan(&sensitivity, &requestCampaign)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", failure("NOT_FOUND", "delivery not found")
+		return "", "", failure("NOT_FOUND", "delivery not found")
 	}
-	return sens, err
+	return sensitivity, requestCampaign, err
 }
 
 func (s *Store) CampaignAck(ctx context.Context, req CampaignAckRequest, dest Destination) (AgentDelivery, error) {
@@ -697,7 +730,7 @@ func (s *Store) CampaignAck(ctx context.Context, req CampaignAckRequest, dest De
 	if (disp == "handled" && req.Code != "") || (disp != "handled" && req.Code != "unsupported_kind" && req.Code != "source_unavailable" && req.Code != "processing_failed") {
 		return AgentDelivery{}, failure("INVALID_REQUEST", "invalid disposition code")
 	}
-	opSens, err := s.lookupOwnedDeliverySensitivity(ctx, repo, req.DeliveryID, dest.AllowLocal)
+	opSens, _, err := s.ownedDeliveryScope(ctx, repo, req.DeliveryID, dest.AllowLocal)
 	if err != nil {
 		return AgentDelivery{}, err
 	}
@@ -716,7 +749,7 @@ func (s *Store) CampaignAck(ctx context.Context, req CampaignAckRequest, dest De
 	if err != nil {
 		return AgentDelivery{}, err
 	}
-	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "ack", opSens, intentHash, req.LeaseID, req.ItemKey, req.ItemKind, req.ItemStatus, "", dest, true, false, false)
+	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "ack", opSens, intentHash, req.LeaseID, req.ItemKey, req.ItemKind, req.ItemStatus, "", dest, journalPlan{requireLease: true})
 	if err != nil {
 		return AgentDelivery{}, err
 	}
@@ -799,11 +832,11 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 	if err := draft.validate(); err != nil {
 		return empty, err
 	}
-	delivSens, err := s.lookupOwnedDeliverySensitivity(ctx, repo, req.DeliveryID, dest.AllowLocal)
+	opSens, requestCampaign, err := s.ownedDeliveryScope(ctx, repo, req.DeliveryID, dest.AllowLocal)
 	if err != nil {
 		return empty, err
 	}
-	opSens := delivSens
+
 	bodySum := sha256.Sum256([]byte(req.Body))
 	intentHash, err := hashCampaignIntent(struct {
 		Op             string `json:"op"`
@@ -825,7 +858,7 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 	if err != nil {
 		return empty, err
 	}
-	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "complete", opSens, intentHash, req.LeaseID, req.ItemKey, "assignment", req.ItemStatus, "", dest, true, false, req.ReplyTo != "")
+	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "complete", opSens, intentHash, req.LeaseID, req.ItemKey, "assignment", req.ItemStatus, "", dest, journalPlan{requireLease: true, reply: req.ReplyTo != "", requestCampaign: requestCampaign})
 	if err != nil {
 		return empty, err
 	}

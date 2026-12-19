@@ -371,6 +371,18 @@ Deliverables view.
   KEY`) persist operation idempotency on the server (`cairn.campaign_operation_journal`).
   Retry any uncertain call with the same `--campaign`, `--op-key`, and arguments; changed
   intent under the same `op_key` refuses with `IDEMPOTENCY_CONFLICT`.
+- A role address must name the ledger campaign. A new ledger send or
+  publication to a role in another campaign fails before reserving an
+  operation or saving a source. For an authorized cross-team request,
+  check the other team's current principal and use the direct address.
+  Normal routing and membership checks still apply.
+- When a request names a different campaign, use the completion and reply
+  commands from its original inbox context. On a new operation,
+  `ledger complete --reply-to` rejects the mismatch before consuming the
+  delivery. The existing lease still expires at its original deadline.
+  Check any earlier attempt in the ledger and the event status first.
+  An existing `completed_reply_pending` entry may already have a delivered
+  response. Do not publish a duplicate.
 - Campaign constraints (`constraint` ledger items) record corrections from the
   campaign lead. The authenticated campaign root or the operator writes them
   with `cairn ledger set --kind constraint`. Workers propose constraints through
@@ -482,6 +494,14 @@ With `--if-needed`, a threshold that has yet to be reached returns
 unexpired claim or unfinished host attempt. Finish or reconcile that work
 before attempting another handoff. Preserve the same UUID and arguments for
 an uncertain retry.
+
+A managed turn can keep its host attempt open after the reply is settled.
+If the server reports `AGENT_BUSY`, let the turn finish. A fresh inbox
+request to the same coordinator starts another turn. Between turns, an
+authorized holder of the existing coordinator profile can verify the idle
+sessions, ledger and transfer identity and perform the handoff using that
+profile. Keep the same transfer UUID. Never supply another session's
+identity as the caller.
 
 ### Resume as the successor
 

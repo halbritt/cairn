@@ -415,6 +415,14 @@ cairn ledger complete --token-file TOKEN --agent-id WORKER_UUID --execution-id W
 cairn ledger get --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID --campaign CAMPAIGN
 ```
 
+A role address must name the same campaign as the ledger. For an authorized
+request to another team, check the current recipient and use its direct
+address. If the incoming request names another campaign, use the original
+inbox instructions to complete and reply. A new `ledger complete --reply-to`
+under the wrong campaign refuses before consuming the delivery. Check
+earlier attempts for an existing result and response before doing anything
+else.
+
 `cairn ledger publish|send|complete|ack` (and `cairn agent send --campaign NAME
 --op-key KEY`) store deterministic mutation UUIDs, intent hashes and multi-step
 recovery state on the server; retry uncertain calls with the same `--campaign`,

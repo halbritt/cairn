@@ -1,0 +1,164 @@
+package core
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+// A commissioning lead may send a direct request to a separate working team.
+// Both roots have a valid campaign and only their own ledger.
+func TestCampaignLedgerRoutePreflight(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	chief := f.register(nativeAgent{Binding: "commissioner"})
+	lead := f.register(nativeAgent{Binding: "working-lead"})
+	parent, team := f.view(sessionRef(chief)), f.view(sessionRef(lead))
+	for name, root := range map[string]AgentInstance{"parent": chief, "team": lead} {
+		if _, err := f.view(sessionRef(root)).SetTeamCampaign(ctx, SetTeamCampaignRequest{
+			RequestID: uuid.NewString(), Repo: f.repo, Campaign: name, RootAgent: root.Inbox, Sensitivity: "shareable",
+		}, f.dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	counts := func(t *testing.T) [5]int {
+		t.Helper()
+		var n [5]int
+		err := f.receiver.pool.QueryRow(ctx, `SELECT
+            (SELECT count(*) FROM cairn.campaign_operation_journal WHERE repo=$1),
+            (SELECT count(*) FROM cairn.record_version WHERE repo=$1),
+            (SELECT count(*) FROM cairn.agent_event WHERE repo=$1),
+            (SELECT count(*) FROM cairn.campaign_ledger_item WHERE repo=$1),
+            (SELECT count(*) FROM cairn.agent_closure_reservation WHERE repo=$1 AND state='reserved')`, f.repo).Scan(&n[0], &n[1], &n[2], &n[3], &n[4])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, tc := range []struct{ name, address string }{
+		{"role", "role/team/root"},
+		{"prefixed", "agent/role/team/root"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := counts(t)
+			publication := PublishEventRequest{Kind: "request", Destination: EventDestination{Type: "agent", Name: tc.address}, Summary: "Review the result"}
+			_, err := parent.CampaignSend(ctx, CampaignSendRequest{
+				Repo: f.repo, Campaign: "parent", OpKey: tc.name, Shareable: true, Body: "Review the result", Publication: publication,
+			}, f.dest)
+			requireCode(t, err, "INVALID_REQUEST")
+			if got := counts(t); got != before {
+				t.Errorf("rejected send changed journal, records, events, items or reservations: %v -> %v", before, got)
+			}
+			publication.Ref = RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version}
+			_, err = parent.CampaignPublish(ctx, CampaignPublishRequest{Repo: f.repo, Campaign: "parent", OpKey: tc.name + "-pub", Publication: publication}, f.dest)
+			requireCode(t, err, "INVALID_REQUEST")
+			if got := counts(t); got != before {
+				t.Errorf("rejected publication left effects: %v -> %v", before, got)
+			}
+		})
+	}
+
+	t.Run("reply", func(t *testing.T) {
+		src, err := parent.CampaignSend(ctx, CampaignSendRequest{
+			Repo: f.repo, Campaign: "parent", OpKey: "role", Shareable: true, Body: "Confirm enrolment",
+			Publication: PublishEventRequest{Kind: "request", Destination: EventDestination{Type: "agent", Name: lead.Inbox}, Summary: "Confirm enrolment"},
+		}, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := claimNext(t, f, team)
+		if d.Event.EventID != src.Event.EventID || d.Event.Campaign != "parent" {
+			t.Fatalf("unexpected request %s (%s)", d.Event.EventID, d.Event.Campaign)
+		}
+		before := counts(t)
+		reply := CampaignCompleteRequest{Repo: f.repo, Campaign: "team", OpKey: "confirm", DeliveryID: d.DeliveryID, LeaseID: d.LeaseID, Body: "Confirmed", Shareable: true, ReplyTo: chief.Inbox, Summary: "Confirmed"}
+		_, err = team.CampaignComplete(ctx, reply, f.dest)
+		requireCode(t, err, "INVALID_REQUEST")
+		if got := counts(t); got != before {
+			t.Errorf("rejected completion left effects: %v -> %v", before, got)
+		}
+		var state string
+		var leaseCurrent bool
+		if err := f.receiver.pool.QueryRow(ctx, `SELECT state, COALESCE(lease_id=$2::uuid AND lease_until>clock_timestamp(),false)
+            FROM cairn.agent_delivery WHERE delivery_id=$1`, d.DeliveryID, d.LeaseID).Scan(&state, &leaseCurrent); err != nil {
+			t.Fatal(err)
+		}
+		if state != "leased" || !leaseCurrent {
+			t.Fatalf("lost original delivery on refusal: state %s, lease current %v", state, leaseCurrent)
+		}
+		// The supported session path can still settle that same delivery once.
+		done, err := team.CompleteEvent(ctx, CompleteEventRequest{
+			RequestID: uuid.NewString(), DeliveryID: d.DeliveryID, LeaseID: d.LeaseID, Disposition: "handled",
+			Draft: &Draft{Kind: "note", Body: "Confirmed", ClaimType: "self", Sensitivity: "shareable", Scope: Scope{Repo: f.repo, TaskID: "*", RunID: "*"}},
+		}, f.dest)
+		if err != nil || done.Result == nil {
+			t.Fatalf("complete original delivery: %v", err)
+		}
+		ev, err := team.PublishEvent(ctx, PublishEventRequest{
+			RequestID: uuid.NewString(), Repo: f.repo, Kind: "response", Ref: *done.Result,
+			Destination: EventDestination{Type: "agent", Name: chief.Inbox},
+			CausationID: d.Event.EventID, CorrelationID: d.Event.CorrelationID, Summary: "Confirmed",
+		}, f.dest)
+		if err != nil || ev.Campaign != "parent" {
+			t.Fatalf("causal response in %q: %v", ev.Campaign, err)
+		}
+		response := claimNext(t, f, parent)
+		if response.Event.EventID != ev.EventID {
+			t.Fatalf("unexpected response %s", response.Event.EventID)
+		}
+	})
+
+	t.Run("personal", func(t *testing.T) {
+		event, err := parent.PublishEvent(ctx, PublishEventRequest{
+			RequestID: uuid.NewString(), Repo: f.repo, Kind: "request", Summary: "Personal request",
+			Ref:         RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
+			Destination: EventDestination{Type: "agent", Name: lead.Inbox},
+		}, f.dest)
+		if err != nil || event.Campaign != "" {
+			t.Fatalf("personal request: campaign=%q err=%v", event.Campaign, err)
+		}
+		d := claimNext(t, f, team)
+		if d.Event.EventID != event.EventID {
+			t.Fatal("wrong personal request")
+		}
+		req := CampaignCompleteRequest{
+			Repo: f.repo, Campaign: "team", OpKey: "personal", DeliveryID: d.DeliveryID, LeaseID: d.LeaseID,
+			Body: "Received", Shareable: true, ReplyTo: chief.Inbox, Summary: "Received",
+		}
+		first, err := team.CampaignComplete(ctx, req, f.dest)
+		if err != nil || first.ReplyEvent == nil {
+			t.Fatalf("unscoped request: %v", err)
+		}
+		req.LeaseID = ""
+		again, err := team.CampaignComplete(ctx, req, f.dest)
+		if err != nil || again.ReplyEvent == nil || again.ReplyEvent.EventID != first.ReplyEvent.EventID {
+			t.Fatalf("retry personal: %v", err)
+		}
+	})
+
+	t.Run("same-campaign", func(t *testing.T) {
+		member := f.register(nativeAgent{Binding: "parent-member"})
+		worker := f.view(sessionRef(member))
+		if _, err := parent.SetTeamMember(ctx, SetTeamMemberRequest{RequestID: uuid.NewString(), Repo: f.repo, Campaign: "parent", Member: member.Inbox, Lead: chief.Inbox, Role: "worker"}, f.dest); err != nil {
+			t.Fatal(err)
+		}
+		notice := CampaignSendRequest{
+			Repo: f.repo, Campaign: "parent", OpKey: "valid", Shareable: true, Body: "Assigned work is complete",
+			Publication: PublishEventRequest{Kind: "notice", Action: "review", Destination: EventDestination{Type: "agent", Name: "role/parent/root"}, Summary: "Progress"},
+		}
+		original, err := worker.CampaignSend(ctx, notice, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replay, err := worker.CampaignSend(ctx, notice, f.dest)
+		if err != nil || original.Event.EventID != replay.Event.EventID {
+			t.Fatalf("replay: %v", err)
+		}
+		notice.Publication.Destination.Name = "role/team/root"
+		_, err = worker.CampaignSend(ctx, notice, f.dest)
+		requireCode(t, err, "IDEMPOTENCY_CONFLICT")
+
+	})
+}
