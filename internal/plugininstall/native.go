@@ -419,9 +419,10 @@ func (n nativeClient) skillRoots(p publication) []string {
 
 type skillSwap struct{ Path, Temp string }
 type skillRefresh struct {
-	Old, New string
-	Swaps    []skillSwap
-	Muse     *museSkillUpdate
+	SkillOnly bool `json:"skill_only,omitempty"`
+	Old, New  string
+	Swaps     []skillSwap
+	Muse      *museSkillUpdate
 }
 
 func (r skillRefresh) recover(want string) error {
@@ -499,7 +500,7 @@ func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec inst
 	if !skillOnly && sum == previous.SHA256 {
 		return nil
 	}
-	refresh := skillRefresh{Old: previous.SHA256, New: sum}
+	refresh := skillRefresh{Old: previous.SHA256, New: sum, SkillOnly: skillOnly}
 	for _, root := range roots {
 		current, err := readPackage(root)
 		if err != nil || digestFiles(current) != previous.SHA256 || !bytes.Equal(current[h.manifestPath()], next[h.manifestPath()]) {

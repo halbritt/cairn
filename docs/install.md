@@ -309,8 +309,12 @@ before and after skill package SHA-256 digests and a `changed` boolean.
 
 This operation keeps the installed runtime generation, hooks, approval,
 profiles, and standalone skill links in place. It requires a consistent,
-enabled active installation. If a transaction is interrupted, inspect its
-recovery guidance with `cairn plugin status` before refreshing.
+enabled active installation. If this command stops partway through, rerun
+it with either saved binary. It first reconciles the skill directories with
+the last committed digest, then applies the selected content. The reported
+before digest and `changed` flag compare committed versions. The command
+leaves interrupted installs, switches and undo operations alone. Inspect
+`cairn plugin status` for their recovery instructions.
 
 For rollback, keep a separately built Cairn executable that supports
 `refresh-skill` and embeds the prior skill content. Invoke it directly with

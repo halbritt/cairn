@@ -193,12 +193,19 @@ func (s Service) publication(r installation.Record) publication {
 }
 
 func (s Service) withAccount(t Target, work func(harness, installation.Record, journal, func(journal) error) error) error {
-	return s.withAccountRecovery(t, true, work)
+	return s.withAccountRecovery(t, recoverAny, work)
 }
 
-// withAccountRecovery with recover false refuses an interrupted operation
-// instead of finishing it, leaving its files and journal as they are.
-func (s Service) withAccountRecovery(t Target, recover bool, work func(harness, installation.Record, journal, func(journal) error) error) error {
+// Narrow operations must never finish a different installation transaction.
+type recoveryMode int
+
+const (
+	recoverNone recoveryMode = iota
+	recoverSkillOnly
+	recoverAny
+)
+
+func (s Service) withAccountRecovery(t Target, mode recoveryMode, work func(harness, installation.Record, journal, func(journal) error) error) error {
 	h, err := s.selectHarness(t.Harness, t.Home)
 	if err != nil {
 		return err
@@ -212,7 +219,8 @@ func (s Service) withAccountRecovery(t Target, recover bool, work func(harness, 
 			return j, false, errors.New("unsupported plugin transaction format for this account")
 		}
 		rec, _, err := s.Store.FindByHome(t.Harness, t.Home)
-		if err == nil && j.Operation != "" && !recover {
+		if err == nil && j.Operation != "" && mode != recoverAny &&
+			!(mode == recoverSkillOnly && s.ownedSkillRecovery(t, h, rec, j)) {
 			err = errors.New("an interrupted plugin transaction has not finished, and this command leaves it alone. " + recoveryMessage(j))
 		} else if err == nil && j.Operation != "" {
 			j, rec, err = s.recover(j, rec, save)

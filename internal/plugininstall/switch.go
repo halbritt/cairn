@@ -672,6 +672,9 @@ func recoveryMessage(j journal) string {
 	command := j.Operation
 	if command == "refresh" {
 		command = "install"
+		if j.Skill != nil && j.Skill.SkillOnly {
+			command = "refresh-skill"
+		}
 	}
 	return fmt.Sprintf("Interrupted %s (%s). Rerun cairn plugin %s %s --home %q.", j.Operation, j.Step, command, j.Target.Harness, j.Target.Home)
 }

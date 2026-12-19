@@ -4,6 +4,7 @@ package plugininstall
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -191,7 +192,7 @@ func TestRefreshSkillRollsBackPackagesOnCommitConflict(t *testing.T) {
 	old := bytes.Clone(assets["skills/cairn/SKILL.md"].Data)
 	assets["skills/cairn/SKILL.md"].Data = []byte(fixtureSkill("conflicting refresh"))
 
-	err := f.Svc.withAccountRecovery(target, false, func(_ harness, rec installation.Record, j journal, save func(journal) error) error {
+	err := f.Svc.withAccountRecovery(target, recoverNone, func(_ harness, rec installation.Record, j journal, save func(journal) error) error {
 		injectConflict := func(j journal) error {
 			if err := save(j); err != nil || j.Operation != "refresh" {
 				return err
@@ -220,7 +221,7 @@ func TestRefreshSkillRollsBackPackagesOnCommitConflict(t *testing.T) {
 			t.Fatalf("%s still has a refresh staging directory: %v", root, err)
 		}
 	}
-	if err := f.Svc.withAccountRecovery(target, false, func(_ harness, rec installation.Record, j journal, _ func(journal) error) error {
+	if err := f.Svc.withAccountRecovery(target, recoverNone, func(_ harness, rec installation.Record, j journal, _ func(journal) error) error {
 		pkg := rec.Packages[pluginpkg.SkillName]
 		if pkg.SHA256 != pub.packages[pluginpkg.SkillName].SHA256 || pkg.Version != "1.0.1" || j.Skill != nil || j.Step != "" {
 			t.Fatal("rollback overwrote the concurrent update or left a recovery plan")
@@ -303,6 +304,109 @@ func TestRefreshSkillExtendedHarnesses(t *testing.T) {
 			after, err := f.Svc.Store.Load(rec.ID)
 			if err != nil || !reflect.DeepEqual(rec, after) {
 				t.Fatalf("refresh and rollback changed the installed record: %v", err)
+			}
+		})
+	}
+}
+
+// Leave a durable refresh journal and both skill roots at actual interruption
+// points. The fallback binary carries the original content in both cases.
+func TestRefreshSkillRecoversOnEitherSideOfCommit(t *testing.T) {
+	for _, phase := range []string{"first swap", "after commit", "install refresh", "wrong target", "wrong swap", "inactive"} {
+		t.Run(phase, func(t *testing.T) {
+			f, rec := refreshFixture(t, installation.HarnessClaude)
+			target := f.Opts.Target
+			file := f.Svc.accountFile(target)
+			h := newClaude(target.Home)
+			pub := f.Svc.publication(rec)
+			before := fileText(t, file.Path)
+			assets := f.Opts.Assets.(fstest.MapFS)
+			original := bytes.Clone(assets["skills/cairn/SKILL.md"].Data)
+			assets["skills/cairn/SKILL.md"].Data = []byte(fixtureSkill("interrupted"))
+			stop := errors.New("stop after journal write")
+			var plan skillRefresh
+			err := f.Svc.withAccount(target, func(_ harness, r installation.Record, j journal, save func(journal) error) error {
+				interrupt := func(next journal) error {
+					plan = *next.Skill
+					if phase == "wrong target" {
+						next.Target.Home = filepath.Join(target.Home, "other")
+					}
+					if phase == "wrong swap" {
+						next.Skill.Swaps[1].Temp += "-other"
+					}
+					if err := save(next); err != nil {
+						return err
+					}
+					return stop
+				}
+				return f.Svc.refreshSkill(t.Context(), f.Opts, r, pub, h, j, interrupt, phase != "install refresh")
+			})
+			if !errors.Is(err, stop) || len(plan.Swaps) != 2 {
+				t.Fatalf("interruption = %v, swaps = %d", err, len(plan.Swaps))
+			}
+			files, err := readPackage(plan.Swaps[0].Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files["skills/cairn/SKILL.md"] = bytes.Clone(assets["skills/cairn/SKILL.md"].Data)
+			if digestFiles(files) != plan.New {
+				t.Fatal("interrupted fixture package mismatch")
+			}
+			for i, swap := range plan.Swaps {
+				if err := os.Mkdir(swap.Temp, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeTree(swap.Temp, files); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 || phase == "after commit" {
+					if err := swap.exchange(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if phase == "after commit" || phase == "inactive" {
+				if _, err := f.Svc.Store.Update(rec.ID, func(r *installation.Record) error {
+					if phase == "inactive" {
+						r.State = installation.StateOff
+					} else {
+						pkg := r.Packages[pluginpkg.SkillName]
+						pkg.SHA256 = plan.New
+						r.Packages[pluginpkg.SkillName] = pkg
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assets["skills/cairn/SKILL.md"].Data = original
+			journalBeforeRecovery := fileText(t, file.Path)
+			got, err := f.Svc.RefreshSkill(t.Context(), target, assets)
+			if phase != "after commit" && phase != "first swap" {
+				if err == nil || !strings.Contains(err.Error(), "interrupted plugin transaction") || fileText(t, file.Path) != journalBeforeRecovery {
+					t.Fatalf("unrelated recovery: %+v, %v", got, err)
+				}
+				live, err := readPackage(plan.Swaps[0].Path)
+				if err != nil || digestFiles(live) != plan.New {
+					t.Fatalf("refusal changed live files: %v", err)
+				}
+				return
+			}
+			if err != nil || got.AfterSHA256 != plan.Old || got.Changed != (phase == "after commit") {
+				t.Fatalf("fallback result = %+v, %v", got, err)
+			}
+			restored, err := f.Svc.Store.Load(rec.ID)
+			if err != nil || !reflect.DeepEqual(restored, rec) || fileText(t, file.Path) != before {
+				t.Fatalf("interruption recovery did not restore record and journal: %v", err)
+			}
+			for _, swap := range plan.Swaps {
+				live, err := readPackage(swap.Path)
+				if err != nil || digestFiles(live) != plan.Old {
+					t.Fatalf("wrong package after interruption: %v", err)
+				}
+				if _, err := os.Lstat(swap.Temp); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("staging directory remained after recovery: %v", err)
+				}
 			}
 		})
 	}

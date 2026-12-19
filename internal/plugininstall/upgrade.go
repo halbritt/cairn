@@ -84,7 +84,7 @@ func (s Service) upgradeOne(ctx context.Context, opts UpgradeOptions, listed ins
 		return fail(err)
 	}
 	// Upgrade never finishes another command's interrupted transaction.
-	err := s.withAccountRecovery(t, false, func(_ harness, rec installation.Record, j journal, _ func(journal) error) error {
+	err := s.withAccountRecovery(t, recoverNone, func(_ harness, rec installation.Record, j journal, _ func(journal) error) error {
 		if rec.ID != listed.ID || rec.ID != j.ID {
 			return errors.New("installation changed during upgrade")
 		}

@@ -31,7 +31,7 @@ func (s Service) RefreshSkill(ctx context.Context, target Target, assets fs.FS) 
 	if err != nil {
 		return result, err
 	}
-	err = s.withAccountRecovery(target, false, func(h harness, rec installation.Record, j journal, save func(journal) error) error {
+	err = s.withAccountRecovery(target, recoverSkillOnly, func(h harness, rec installation.Record, j journal, save func(journal) error) error {
 		if rec.ID == "" {
 			return errors.New("no installed Cairn package for this account")
 		}
@@ -84,6 +84,27 @@ func (s Service) RefreshSkill(ctx context.Context, target Target, assets fs.FS) 
 		return nil
 	})
 	return result, err
+}
+
+// Only an explicit refresh-skill transaction for these exact package roots
+// may be completed by the rollback build. The install command also refreshes
+// skills, but its journal is deliberately left for install to recover.
+func (s Service) ownedSkillRecovery(t Target, h harness, rec installation.Record, j journal) bool {
+	if j.Operation != "refresh" || j.Skill == nil || !j.Skill.SkillOnly || !rec.IsActive() ||
+		rec.ID == "" || rec.ID != j.ID || j.Target != t {
+		return false
+	}
+	roots := h.skillRoots(s.publication(rec))
+	if len(roots) == 0 || len(roots) != len(j.Skill.Swaps) {
+		return false
+	}
+	for i, root := range roots {
+		if j.Skill.Swaps[i] != (skillSwap{Path: root, Temp: root + ".cairn-refresh-" + rec.ID}) {
+			return false
+		}
+	}
+	_, isMuse := h.(muse)
+	return j.Skill.Muse == nil || isMuse
 }
 
 func checkSkillRegistration(h harness, p publication, j journal) error {
