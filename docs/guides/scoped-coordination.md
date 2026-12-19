@@ -495,10 +495,18 @@ cairn ledger handoff --token-file "$COORD_TOKEN_FILE" \
 ```
 
 With `--if-needed`, a threshold that has yet to be reached returns
-`performed: false`. `AGENT_BUSY` means the current coordinator has an
-unexpired claim or unfinished host attempt. Finish or reconcile that work
-before attempting another handoff. Preserve the same UUID and arguments for
-an uncertain retry.
+`performed: false`. When the coordinator session is responding to its only
+leased request, add `--delivery-id DELIVERY_UUID --lease LEASE_UUID` to the
+handoff command. A performed handoff handles that delivery with the handoff
+record as its result and publishes a causal response to the requester.
+`data.reply_event_id` identifies that response. A refused or skipped handoff
+leaves the delivery as it was. Preserve the same request UUID and arguments
+for an uncertain retry.
+
+`AGENT_BUSY` means there is another unexpired claim or an unfinished host
+attempt. The named request must have a live lease and must belong to the
+outgoing coordinator session. Finish or reconcile busy work before trying
+again.
 
 A managed turn can keep its host attempt open after the reply is settled.
 If the server reports `AGENT_BUSY`, let the turn finish. A fresh inbox

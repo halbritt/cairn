@@ -415,6 +415,13 @@ cairn ledger complete --token-file TOKEN --agent-id WORKER_UUID --execution-id W
 cairn ledger get --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID --campaign CAMPAIGN
 ```
 
+When the outgoing coordinator answers its only leased request by handing off
+the root, pass that request's `--delivery-id` and `--lease` to `cairn ledger
+handoff`. A performed handoff handles the delivery and replies with the
+handoff record in one operation. Another active lease or an unfinished host
+attempt still blocks the handoff. Preserve the request UUID and arguments
+when retrying an uncertain result.
+
 A role address must name the same campaign as the ledger. For an authorized
 request to another team, check the current recipient and use its direct
 address. If the incoming request names another campaign, use the original

@@ -40,7 +40,7 @@ Subcommands:
   cairn ledger successor-briefing --campaign NAME --session AGENT_UUID:EXECUTION_UUID [--budget BYTES] [--cursor CURSOR]
   cairn ledger handoff-check --campaign NAME
   cairn ledger compact --campaign NAME [--request-id UUID]
-  cairn ledger handoff --campaign NAME [--if-needed] (--to-session AGENT_UUID:EXECUTION_UUID | --to-agent-id UUID --to-execution-id UUID | --new-binding BINDING --new-native-session NATIVE_ID [--workspace PATH --harness NAME --project NAME --model NAME --delivery-mode existing-session|fresh-worker]) [--reason TEXT] [--note TEXT] [--request-id UUID]
+  cairn ledger handoff --campaign NAME [--if-needed] (--to-session AGENT_UUID:EXECUTION_UUID | --to-agent-id UUID --to-execution-id UUID | --new-binding BINDING --new-native-session NATIVE_ID [--workspace PATH --harness NAME --project NAME --model NAME --delivery-mode existing-session|fresh-worker]) [--delivery-id UUID --lease UUID] [--reason TEXT] [--note TEXT] [--request-id UUID]
 
 Common flags: --profile NAME | --token-file FILE | --operator, --socket PATH, --repo COLLECTION | --collection COLLECTION, --session AGENT_UUID:EXECUTION_UUID | (--agent-id UUID --execution-id UUID)
 The get command returns the campaign description, members with their role labels, and ledger items in one call.
@@ -104,7 +104,7 @@ var ledgerSubcommandAllowedFlags = map[string]map[string]bool{
 	"handoff": {
 		"campaign": true, "if-needed": true, "to-session": true, "to-agent-id": true, "to-execution-id": true,
 		"new-binding": true, "new-native-session": true, "workspace": true, "harness": true, "project": true, "model": true, "delivery-mode": true,
-		"shareable": true, "reason": true, "note": true, "request-id": true,
+		"shareable": true, "reason": true, "note": true, "request-id": true, "delivery-id": true, "lease": true,
 	},
 }
 
@@ -497,6 +497,9 @@ func dispatchLedgerSubcommand(
 		if f.NArg() != 0 {
 			return nil, invalid("ledger handoff takes no positional arguments")
 		}
+		if (provided["delivery-id"] || provided["lease"]) && (uuid.Validate(deliveryIDFlag) != nil || uuid.Validate(lease) != nil) {
+			return nil, invalid("request completion requires both --delivery-id UUID and --lease UUID")
+		}
 		if toSessionFlag != "" && (toAgentID != "" || toExecutionID != "") {
 			return nil, invalid("cannot combine --to-session with --to-agent-id or --to-execution-id")
 		}
@@ -535,6 +538,7 @@ func dispatchLedgerSubcommand(
 		return callOp("ledger-handoff", core.HandoffCampaignCoordinatorRequest{
 			RequestID: reqID, Repo: repo, Campaign: campaign, OnlyIfThresholdReached: ifNeeded,
 			Successor: succ, NewSession: newSess, Shareable: shareable, Reason: reason, Note: note,
+			DeliveryID: deliveryIDFlag, LeaseID: lease,
 		})
 	default:
 		return nil, invalid("unknown ledger subcommand")

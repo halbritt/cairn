@@ -52,6 +52,8 @@ type HandoffCampaignCoordinatorRequest struct {
 	RequestID              string                     `json:"request_id"`
 	Repo                   string                     `json:"repo,omitempty"`
 	Campaign               string                     `json:"campaign"`
+	DeliveryID             string                     `json:"delivery_id,omitempty"`
+	LeaseID                string                     `json:"lease_id,omitempty"`
 	OnlyIfThresholdReached bool                       `json:"only_if_threshold_reached,omitempty"`
 	Successor              *AgentSessionRef           `json:"successor,omitempty"`
 	NewSession             *NewCoordinatorSessionSpec `json:"new_session,omitempty"`
@@ -69,6 +71,7 @@ type CoordinatorHandoffResult struct {
 	ToPrincipal              string                   `json:"to_principal,omitempty"`
 	ToSession                *AgentInstance           `json:"to_session,omitempty"`
 	Handoff                  *RecordVersionRef        `json:"handoff,omitempty"`
+	ReplyEventID             string                   `json:"reply_event_id,omitempty"`
 	TransferredDeliveries    int                      `json:"transferred_deliveries"`
 	TransferredSubscriptions int                      `json:"transferred_subscriptions"`
 	Status                   CoordinatorHandoffStatus `json:"status"`
@@ -342,6 +345,9 @@ func (s *Store) HandoffCampaignCoordinator(ctx context.Context, req HandoffCampa
 	if validID(req.RequestID) != nil {
 		return empty, failure("INVALID_REQUEST", "stable request UUID required")
 	}
+	if (req.DeliveryID != "" || req.LeaseID != "") && (validID(req.DeliveryID) != nil || validID(req.LeaseID) != nil) {
+		return empty, failure("INVALID_REQUEST", "handoff request completion requires both delivery and lease UUIDs")
+	}
 	repo, err := s.eventScope(req.Repo, "")
 	if err != nil {
 		return empty, err
@@ -523,7 +529,7 @@ func (s *Store) resolveOrCreateSuccessorTx(ctx context.Context, tx pgx.Tx, req H
 	return succ, toVis, toBinding, nil
 }
 
-func (s *Store) transferCoordinatorStateTx(ctx context.Context, tx pgx.Tx, repo, campaign, oldPrincipal, newPrincipal, newAgentID, newExecID, newBinding, caller string, generation int64) (int, int, error) {
+func (s *Store) transferCoordinatorStateTx(ctx context.Context, tx pgx.Tx, repo, campaign, oldPrincipal, newPrincipal, newAgentID, newExecID, newBinding, caller string, generation int64, completingDeliveryID string) (int, int, error) {
 	// The predecessor's delivery baseline dies with the handoff and the
 	// successor starts clean, so its next wake is one full snapshot.
 	if err := deleteCampaignDeliveryCursorTx(ctx, tx, strings.TrimPrefix(oldPrincipal, "agent/"), repo, campaign); err != nil {
@@ -554,15 +560,18 @@ func (s *Store) transferCoordinatorStateTx(ctx context.Context, tx pgx.Tx, repo,
 	if _, err := tx.Exec(ctx, `WITH dedup AS (
 		UPDATE cairn.agent_delivery d SET state='ignored', code='superseded', completed_at=clock_timestamp(), lease_id=NULL, lease_until=NULL
 		FROM cairn.agent_event e WHERE d.event_id=e.event_id AND e.repo=$1 AND d.consumer=$2
+		  AND d.delivery_id IS DISTINCT FROM NULLIF($5,'')::uuid
 		  AND (d.state='pending' OR (d.state='leased' AND d.lease_until<=clock_timestamp()))
 		  AND EXISTS(SELECT 1 FROM cairn.agent_delivery dup WHERE dup.event_id=d.event_id AND dup.consumer=$3)
 		RETURNING d.delivery_id
 	) UPDATE cairn.agent_closure_reservation r SET state='released', release_reason='stopped_expired', released_by=$4, revision=r.revision+1, transitioned_at=clock_timestamp()
-	  FROM dedup WHERE r.request_delivery_id=dedup.delivery_id AND r.state='reserved'`, repo, oldPrincipal, newPrincipal, caller); err != nil {
+		FROM dedup WHERE r.request_delivery_id=dedup.delivery_id AND r.state='reserved'`, repo, oldPrincipal, newPrincipal, caller, completingDeliveryID); err != nil {
 		return 0, 0, err
 	}
-	delivRows, err := tx.Query(ctx, `UPDATE cairn.agent_delivery d SET consumer=$3, state='pending', lease_id=NULL, lease_until=NULL FROM cairn.agent_event e WHERE d.event_id=e.event_id AND e.repo=$1 AND d.consumer=$2 AND (d.state='pending' OR (d.state='leased' AND d.lease_until<=clock_timestamp())) RETURNING d.delivery_id::text`,
-		repo, oldPrincipal, newPrincipal)
+	delivRows, err := tx.Query(ctx, `UPDATE cairn.agent_delivery d SET consumer=$3, state='pending', lease_id=NULL, lease_until=NULL FROM cairn.agent_event e
+		WHERE d.event_id=e.event_id AND e.repo=$1 AND d.consumer=$2 AND d.delivery_id IS DISTINCT FROM NULLIF($4,'')::uuid
+		  AND (d.state='pending' OR (d.state='leased' AND d.lease_until<=clock_timestamp())) RETURNING d.delivery_id::text`,
+		repo, oldPrincipal, newPrincipal, completingDeliveryID)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -740,6 +749,25 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 			return empty, cErr
 		}
 	}
+	var requestDelivery AgentDelivery
+	if req.DeliveryID != "" {
+		if callerSession == nil || caller != oldPrincipal {
+			return empty, failure("AUTHORITY_DENIED", "only the outgoing coordinator session can complete its own handoff request")
+		}
+		requestDelivery, err = s.ownedDelivery(ctx, tx, req.DeliveryID, dest)
+		if err != nil {
+			return empty, err
+		}
+		if requestDelivery.Event.Repo != req.Repo {
+			return empty, failure("NOT_FOUND", "delivery not found in the handoff collection")
+		}
+		if requestDelivery.Event.Kind != "request" {
+			return empty, failure("INVALID_REQUEST", "the handoff delivery must be a request")
+		}
+		if err := checkEventLease(ctx, tx, requestDelivery, req.LeaseID); err != nil {
+			return empty, err
+		}
+	}
 	if req.OnlyIfThresholdReached && !status.ShouldHandoff {
 		return CoordinatorHandoffResult{
 			Performed: false, Campaign: camp, RoleAddress: camp.RoleAddress, FromPrincipal: oldPrincipal, Status: status,
@@ -751,10 +779,10 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 	if predPtr != nil {
 		oldAgentUUID = &predPtr.AgentID
 	}
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND d.consumer=$2 AND d.state='leased' AND d.lease_until>clock_timestamp())
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND d.consumer=$2 AND d.state='leased' AND d.lease_until>clock_timestamp() AND d.delivery_id IS DISTINCT FROM NULLIF($4,'')::uuid)
 		OR EXISTS(SELECT 1 FROM cairn.agent_wake_attempt WHERE repo=$1 AND (consumer=$2 OR ($3::uuid IS NOT NULL AND agent_id=$3::uuid)) AND finished_at IS NULL)
 		OR ($3::uuid IS NOT NULL AND EXISTS(SELECT 1 FROM cairn.agent_session_attempt WHERE agent_id=$3::uuid AND finished_at IS NULL))`,
-		req.Repo, oldPrincipal, oldAgentUUID).Scan(&busy); err != nil {
+		req.Repo, oldPrincipal, oldAgentUUID, req.DeliveryID).Scan(&busy); err != nil {
 		return empty, err
 	}
 	if busy {
@@ -776,10 +804,10 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 	}
 	if toVis != "local" {
 		var hasLocalPending bool
-		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND d.consumer=$2 AND e.sensitivity='local' AND (d.state='pending' OR (d.state='leased' AND d.lease_until<=clock_timestamp())))
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND d.consumer=$2 AND e.sensitivity='local' AND d.delivery_id IS DISTINCT FROM NULLIF($4,'')::uuid AND (d.state='pending' OR (d.state='leased' AND d.lease_until<=clock_timestamp())))
 			OR EXISTS(SELECT 1 FROM cairn.agent_organic_notice q JOIN cairn.agent_event e USING(event_id) WHERE q.repo=$1 AND q.recipient_inbox=$2 AND q.state='queued' AND q.expires_at>clock_timestamp() AND q.restore_generation=$3 AND e.sensitivity='local')
 			OR EXISTS(SELECT 1 FROM cairn.agent_wait w WHERE w.collection=$1 AND w.owner_principal=$2 AND w.sensitivity_ceiling='local' AND (w.state='waiting' OR EXISTS(SELECT 1 FROM cairn.agent_wait_outbox o WHERE o.wait_uuid=w.wait_uuid AND o.state='pending')))`,
-			req.Repo, oldPrincipal, generation).Scan(&hasLocalPending); err != nil {
+			req.Repo, oldPrincipal, generation, req.DeliveryID).Scan(&hasLocalPending); err != nil {
 			return empty, err
 		}
 		if hasLocalPending {
@@ -795,7 +823,7 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 			reason = "explicit coordinator handoff"
 		}
 	}
-	delivCount, subCount, err := s.transferCoordinatorStateTx(ctx, tx, req.Repo, req.Campaign, oldPrincipal, toAgent.Inbox, toAgent.AgentID, toAgent.ExecutionID, toBinding, caller, generation)
+	delivCount, subCount, err := s.transferCoordinatorStateTx(ctx, tx, req.Repo, req.Campaign, oldPrincipal, toAgent.Inbox, toAgent.AgentID, toAgent.ExecutionID, toBinding, caller, generation, req.DeliveryID)
 	if err != nil {
 		return empty, err
 	}
@@ -833,6 +861,13 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 		return empty, err
 	}
 	hRef := RecordVersionRef{RecordID: hRec.RecordID, Version: hRec.Version}
+	var replyEventID string
+	if req.DeliveryID != "" {
+		replyEventID, err = s.completeHandoffRequestTx(ctx, tx, req, requestDelivery, hRef, callerSession, dest)
+		if err != nil {
+			return empty, err
+		}
+	}
 	if _, err = tx.Exec(ctx, `UPDATE cairn.campaign_role_binding SET handoff_record_id=$3::uuid, handoff_version=$4 WHERE repo=$1 AND campaign=$2 AND role_name='root'`, req.Repo, req.Campaign, hRef.RecordID, hRef.Version); err != nil {
 		return empty, err
 	}
@@ -864,8 +899,35 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 		ToPrincipal:              refreshedTo.Inbox,
 		ToSession:                &refreshedTo,
 		Handoff:                  &hRef,
+		ReplyEventID:             replyEventID,
 		TransferredDeliveries:    delivCount,
 		TransferredSubscriptions: subCount,
 		Status:                   status,
 	}, nil
+}
+
+func (s *Store) completeHandoffRequestTx(ctx context.Context, tx pgx.Tx, req HandoffCampaignCoordinatorRequest, delivery AgentDelivery, ref RecordVersionRef, callerSession *agentSessionChannel, dest Destination) (string, error) {
+	// The delivery is still locked and was excluded from the transfer above.
+	if err := checkEventLease(ctx, tx, delivery, req.LeaseID); err != nil {
+		return "", err
+	}
+	if err := settleDelivery(ctx, tx, delivery.DeliveryID, "handled", "", &ref.RecordID, &ref.Version, false); err != nil {
+		return "", err
+	}
+	publisher := *s
+	publisher.session = callerSession
+	reply, err := publisher.normalizePublication(PublishEventRequest{
+		Repo:          req.Repo,
+		Kind:          "response",
+		Ref:           ref,
+		Destination:   EventDestination{Type: "agent", Name: delivery.Event.From},
+		CausationID:   delivery.Event.EventID,
+		CorrelationID: delivery.Event.CorrelationID,
+		Summary:       "Coordinator handoff completed",
+	}, dest)
+	if err != nil {
+		return "", err
+	}
+	event, err := publisher.publishEventTx(ctx, tx, reply, dest, "")
+	return event.EventID, err
 }

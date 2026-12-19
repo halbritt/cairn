@@ -8236,6 +8236,9 @@
           "performed": {
             "type": "boolean"
           },
+          "reply_event_id": {
+            "type": "string"
+          },
           "role_address": {
             "type": "string"
           },
@@ -13572,6 +13575,12 @@
           "campaign": {
             "type": "string"
           },
+          "delivery_id": {
+            "type": "string"
+          },
+          "lease_id": {
+            "type": "string"
+          },
           "new_session": {
             "anyOf": [
               {
@@ -13622,6 +13631,18 @@
         "additionalProperties": false,
         "properties": {
           "campaign": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivery_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lease_id": {
             "type": [
               "string",
               "null"
@@ -43388,6 +43409,18 @@
                         "type": "integer"
                       },
                       "campaign": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "delivery_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "lease_id": {
                         "type": [
                           "string",
                           "null"
