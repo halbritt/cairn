@@ -375,8 +375,14 @@ reporting relationships. One `cairn ledger get` returns the description, members
 with their roles, and ledger items.
 
 Open work has a 30-minute custody lease. Only holder changes to status,
-summary, detail or result renew it. Heartbeats do not. Session exit or
-replacement and lease expiry return custody without changing the owner.
+summary, detail or result renew it. Heartbeats do not. A managed wake of
+the same role attempt can carry a live grant to the new execution of the
+same native session. This preserves the owner, revision and deadline.
+Custody returns on an explicit session stop or leave, a successful manual
+replacement or lease expiry. A missed heartbeat alone has no effect.
+The owner stays the same.
+After a wake, check `custody` in `cairn ledger get` before acting.
+A new execution ID alone cannot tell you who holds the grant.
 On `VERSION_CONFLICT`, read `cairn ledger get`. If `custody.available`,
 ask a lead to run `cairn ledger set` (or `cairn ticket handoff`) with
 `--owner agent/AGENT_UUID --expected-revision N` before reporting progress.
@@ -408,6 +414,14 @@ cairn ledger complete --token-file TOKEN --agent-id WORKER_UUID --execution-id W
 
 cairn ledger get --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UUID --campaign CAMPAIGN
 ```
+
+A role address must name the same campaign as the ledger. For an authorized
+request to another team, check the current recipient and use its direct
+address. If the incoming request names another campaign, use the original
+inbox instructions to complete and reply. A new `ledger complete --reply-to`
+under the wrong campaign refuses before consuming the delivery. Check
+earlier attempts for an existing result and response before doing anything
+else.
 
 `cairn ledger publish|send|complete|ack` (and `cairn agent send --campaign NAME
 --op-key KEY`) store deterministic mutation UUIDs, intent hashes and multi-step
