@@ -172,8 +172,11 @@ stop.
 A registered session adds `--agent-id UUID --execution-id UUID` to event
 commands under its original profile; without them, commands use the profile's
 base inbox. `STALE_SESSION` means this execution was replaced or fenced by a
-restore: reconcile registration, and do not replace a still-working execution
-to bypass the error. Docs: `agent-sessions.md`, `native-inbox.md`.
+restore, or was stopped by its own coordinator handoff: reconcile registration,
+and do not replace a still-working execution to bypass the error. A handoff
+stop is final. A replay of that handoff with the same request UUID and
+arguments still returns its receipt. Docs: `agent-sessions.md`,
+`native-inbox.md`.
 
 ## Messaging tools
 
@@ -423,6 +426,11 @@ ordinary native attempt for that exact live delivery and lease. Another
 active lease, any unfinished wake attempt, and all other unfinished native
 attempts (including batch, digest and organic) still block the handoff.
 Preserve the request UUID and arguments when retrying an uncertain result.
+The receipt lists the deliveries that moved to the successor
+(`moved_deliveries`, at most 50, with a count of the rest) and sets
+`from_session_stopped` when the outgoing session was stopped. `cairn ledger
+handoff-check` shows the deliveries that would move now; only the holder
+session, its profile owner or an operator sees the list, others see counts.
 
 For a native request, run `jq '{delivery_id, lease_id}' "$INBOX_CONTEXT"`
 with the context path from the issued inbox command. For a compact request,

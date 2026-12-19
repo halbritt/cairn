@@ -144,8 +144,11 @@ stop.
 A registered session adds `--agent-id UUID --execution-id UUID` to event
 commands under its original profile; without them, commands use the profile's
 base inbox. `STALE_SESSION` means this execution was replaced or fenced by a
-restore: reconcile registration, and do not replace a still-working execution
-to bypass the error. Docs: `agent-sessions.md`, `native-inbox.md`.
+restore, or was stopped by its own coordinator handoff: reconcile registration,
+and do not replace a still-working execution to bypass the error. A handoff
+stop is final. A replay of that handoff with the same request UUID and
+arguments still returns its receipt. Docs: `agent-sessions.md`,
+`native-inbox.md`.
 
 ## Native and MCP messaging tools
 

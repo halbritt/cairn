@@ -207,6 +207,10 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 				if err != nil || !result.Performed || result.Handoff == nil || result.ReplyEventID == "" || result.TransferredDeliveries != 0 {
 					t.Fatalf("handoff with own request: %+v %v", result, err)
 				}
+				// The request the handoff completes is not a moved delivery.
+				if w := readHandoffWire(t, result); w.MovedDeliveries == nil || len(*w.MovedDeliveries) != 0 {
+					t.Fatalf("handoff with own request lists moved deliveries: %+v", w)
+				}
 				wantState = "handled"
 				replayed, err := rootView.HandoffCampaignCoordinator(ctx, req, f.dest)
 				if err != nil || replayed.HandoffID != result.HandoffID || replayed.ReplyEventID != result.ReplyEventID ||

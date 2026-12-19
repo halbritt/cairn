@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -43,6 +44,36 @@ type CoordinatorHandoffStatus struct {
 	ShouldHandoff             bool     `json:"should_handoff"`
 	Reasons                   []string `json:"reasons"`
 	ProposedCommand           string   `json:"proposed_command,omitempty"`
+	// WouldMove is filled only by handoff-check: a preview that can change
+	// before the handoff and cannot know which deliveries it would supersede.
+	WouldMove *CoordinatorHandoffPreview `json:"would_move,omitempty"`
+}
+
+// MaxHandoffDeliveryEntries bounds each delivery list of a handoff receipt or
+// handoff-check, because the whole receipt is stored for replay.
+const MaxHandoffDeliveryEntries = 50
+
+// HandoffMove is one delivery that a coordinator handoff moved, or would
+// move, from the outgoing coordinator to the successor.
+type HandoffMove struct {
+	DeliveryID string    `json:"delivery_id"`
+	EventID    string    `json:"event_id"`
+	Kind       string    `json:"kind"`
+	From       string    `json:"from"`
+	Summary    string    `json:"summary,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	AgeSeconds int64     `json:"age_seconds"`
+}
+
+// CoordinatorHandoffPreview lists the deliveries a handoff would move now.
+// Entries go only to the holder session, its profile owner or an operator;
+// other callers get the counts.
+type CoordinatorHandoffPreview struct {
+	Deliveries     int            `json:"deliveries"`
+	Listed         bool           `json:"listed"`
+	Entries        *[]HandoffMove `json:"entries,omitempty"`
+	EntriesOmitted int            `json:"entries_omitted,omitempty"`
+	QueuedNotices  int            `json:"queued_notices"`
 }
 
 type NewCoordinatorSessionSpec struct {
@@ -65,6 +96,12 @@ type HandoffCampaignCoordinatorRequest struct {
 	Shareable              bool                       `json:"shareable,omitempty"`
 }
 
+// CoordinatorHandoffResult is the handoff receipt. MovedDeliveries is set in
+// a performed receipt, empty when nothing moved; a receipt stored before it
+// existed has none. TransferredDeliveries is its entries plus
+// MovedDeliveriesOmitted plus RecipientChangedNotices. FromSessionStopped
+// says the handoff stopped the outgoing session; a replay with the same
+// request UUID still returns this receipt.
 type CoordinatorHandoffResult struct {
 	Performed                bool                     `json:"performed"`
 	HandoffID                string                   `json:"handoff_id,omitempty"`
@@ -77,7 +114,57 @@ type CoordinatorHandoffResult struct {
 	ReplyEventID             string                   `json:"reply_event_id,omitempty"`
 	TransferredDeliveries    int                      `json:"transferred_deliveries"`
 	TransferredSubscriptions int                      `json:"transferred_subscriptions"`
+	MovedDeliveries          *[]HandoffMove           `json:"moved_deliveries,omitempty"`
+	MovedDeliveriesOmitted   int                      `json:"moved_deliveries_omitted,omitempty"`
+	RecipientChangedNotices  int                      `json:"recipient_changed_notices,omitempty"`
+	FromSessionStopped       bool                     `json:"from_session_stopped,omitempty"`
 	Status                   CoordinatorHandoffStatus `json:"status"`
+}
+
+// handoffMovableDeliveries selects the outgoing coordinator's deliveries that
+// a handoff moves: $1 repo, $2 outgoing principal, $3 the request delivery
+// the handoff completes (” for none). Use it with cairn.agent_delivery d and
+// cairn.agent_event e joined on event_id.
+const handoffMovableDeliveries = `e.repo=$1 AND d.consumer=$2 AND d.delivery_id IS DISTINCT FROM NULLIF($3,'')::uuid
+		  AND (d.state='pending' OR (d.state='leased' AND d.lease_until<=clock_timestamp()))`
+
+// listHandoffDeliveriesTx returns at most MaxHandoffDeliveryEntries rows that
+// match where, in event order, and the number of matching rows. The summary
+// of a local event is left out unless allowLocal.
+func listHandoffDeliveriesTx(ctx context.Context, tx pgx.Tx, allowLocal bool, where string, args ...any) ([]HandoffMove, int, error) {
+	rows, err := tx.Query(ctx, `SELECT count(*) OVER (), d.delivery_id::text, e.event_id::text, e.kind, e.publisher,
+		COALESCE(e.summary,''), e.sensitivity, e.created_at,
+		GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - e.created_at))))::bigint
+		FROM cairn.agent_delivery d JOIN cairn.agent_event e ON d.event_id=e.event_id
+		WHERE `+where+` ORDER BY e.position, d.delivery_id LIMIT `+fmt.Sprint(MaxHandoffDeliveryEntries), args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	list := []HandoffMove{}
+	total := 0
+	for rows.Next() {
+		var h HandoffMove
+		var sensitivity string
+		if err := rows.Scan(&total, &h.DeliveryID, &h.EventID, &h.Kind, &h.From, &h.Summary, &sensitivity, &h.CreatedAt, &h.AgeSeconds); err != nil {
+			return nil, 0, err
+		}
+		if sensitivity != "shareable" && !allowLocal {
+			h.Summary = ""
+		}
+		list = append(list, h)
+	}
+	return list, total, rows.Err()
+}
+
+// coordinatorTransfer is what transferCoordinatorStateTx moved.
+type coordinatorTransfer struct {
+	deliveries              int
+	subscriptions           int
+	recipientChangedNotices int
+	// movedDeliveryIDs are the deliveries that now belong to the successor:
+	// moved rows and queued notices converted to deliveries.
+	movedDeliveryIDs []string
 }
 
 func canonicalRoleAddress(destName string) (string, bool, error) {
@@ -266,8 +353,33 @@ func (s *Store) CheckCoordinatorHandoff(ctx context.Context, req CheckCoordinato
 	if err != nil {
 		return empty, err
 	}
-	status, _, err := computeCoordinatorHandoffStatusTx(ctx, tx, camp, dest.AllowLocal)
-	return status, err
+	status, predPtr, err := computeCoordinatorHandoffStatusTx(ctx, tx, camp, dest.AllowLocal)
+	if err != nil {
+		return empty, err
+	}
+	// The preview uses the move's own condition. Its senders and summaries
+	// are the holder's inbox, so only the callers that may perform the
+	// handoff (the rule of handoffCampaignCoordinatorTx) see the entries.
+	entries, total, err := listHandoffDeliveriesTx(ctx, tx, dest.AllowLocal, handoffMovableDeliveries, repo, camp.RootAgent, "")
+	if err != nil {
+		return empty, err
+	}
+	preview := CoordinatorHandoffPreview{Deliveries: total}
+	generation, err := retrievalGeneration(ctx, tx)
+	if err != nil {
+		return empty, err
+	}
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM cairn.agent_organic_notice WHERE repo=$1 AND recipient_inbox=$2 AND state='queued' AND expires_at>clock_timestamp() AND restore_generation=$3`, repo, camp.RootAgent, generation).Scan(&preview.QueuedNotices); err != nil {
+		return empty, err
+	}
+	caller := s.channel.Principal
+	if s.channel.Operator || caller == camp.RootAgent || (s.session == nil && predPtr != nil && caller == predPtr.ProfileOwner) {
+		preview.Listed = true
+		preview.Entries = &entries
+		preview.EntriesOmitted = total - len(entries)
+	}
+	status.WouldMove = &preview
+	return status, nil
 }
 
 func (s *Store) RecordCoordinatorCompaction(ctx context.Context, req RecordCoordinatorCompactionRequest, dest Destination) (CoordinatorHandoffStatus, error) {
@@ -532,33 +644,34 @@ func (s *Store) resolveOrCreateSuccessorTx(ctx context.Context, tx pgx.Tx, req H
 	return succ, toVis, toBinding, nil
 }
 
-func (s *Store) transferCoordinatorStateTx(ctx context.Context, tx pgx.Tx, repo, campaign, oldPrincipal, newPrincipal, newAgentID, newExecID, newBinding, caller string, generation int64, completingDeliveryID string) (int, int, error) {
+func (s *Store) transferCoordinatorStateTx(ctx context.Context, tx pgx.Tx, repo, campaign, oldPrincipal, newPrincipal, newAgentID, newExecID, newBinding, caller string, generation int64, completingDeliveryID string) (coordinatorTransfer, error) {
+	var none coordinatorTransfer
 	// The predecessor's delivery baseline dies with the handoff and the
 	// successor starts clean, so its next wake is one full snapshot.
 	if err := deleteCampaignDeliveryCursorTx(ctx, tx, strings.TrimPrefix(oldPrincipal, "agent/"), repo, campaign); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	if err := deleteCampaignDeliveryCursorTx(ctx, tx, newAgentID, repo, campaign); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE cairn.agent_team_campaign SET root_agent=$3, revision=revision+1, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2`, repo, campaign, newPrincipal); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE cairn.agent_team_member SET active=false, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND member=$3`, repo, campaign, oldPrincipal); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO cairn.agent_team_member(repo, campaign, member, lead, role, assigned_by, active, updated_at) VALUES($1,$2,$3,NULL,'root',$4,true,clock_timestamp()) ON CONFLICT(repo, campaign, member) DO UPDATE SET lead=NULL, role='root', assigned_by=$4, active=true, updated_at=clock_timestamp()`, repo, campaign, newPrincipal, caller); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE cairn.agent_team_member SET lead=$4, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND active AND lead=$3`, repo, campaign, oldPrincipal, newPrincipal); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE cairn.campaign_ledger_item SET owner=$4, revision=revision+1, updated_by=$5, updated_at=clock_timestamp() WHERE repo=$1 AND campaign=$2 AND owner=$3`, repo, campaign, oldPrincipal, newPrincipal, caller); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO cairn.campaign_role_binding(repo, campaign, role_name, role_address, holder_principal, revision, updated_at) VALUES($1,$2,'root',$3,$4,1,clock_timestamp()) ON CONFLICT(repo, campaign, role_name) DO UPDATE SET holder_principal=$4, revision=cairn.campaign_role_binding.revision+1, updated_at=clock_timestamp()`,
 		repo, campaign, campaignRootRoleAddress(campaign), newPrincipal); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	if _, err := tx.Exec(ctx, `WITH dedup AS (
 		UPDATE cairn.agent_delivery d SET state='ignored', code='superseded', completed_at=clock_timestamp(), lease_id=NULL, lease_until=NULL
@@ -569,35 +682,34 @@ func (s *Store) transferCoordinatorStateTx(ctx context.Context, tx pgx.Tx, repo,
 		RETURNING d.delivery_id
 	) UPDATE cairn.agent_closure_reservation r SET state='released', release_reason='stopped_expired', released_by=$4, revision=r.revision+1, transitioned_at=clock_timestamp()
 		FROM dedup WHERE r.request_delivery_id=dedup.delivery_id AND r.state='reserved'`, repo, oldPrincipal, newPrincipal, caller, completingDeliveryID); err != nil {
-		return 0, 0, err
+		return none, err
 	}
-	delivRows, err := tx.Query(ctx, `UPDATE cairn.agent_delivery d SET consumer=$3, state='pending', lease_id=NULL, lease_until=NULL FROM cairn.agent_event e
-		WHERE d.event_id=e.event_id AND e.repo=$1 AND d.consumer=$2 AND d.delivery_id IS DISTINCT FROM NULLIF($4,'')::uuid
-		  AND (d.state='pending' OR (d.state='leased' AND d.lease_until<=clock_timestamp())) RETURNING d.delivery_id::text`,
-		repo, oldPrincipal, newPrincipal, completingDeliveryID)
+	delivRows, err := tx.Query(ctx, `UPDATE cairn.agent_delivery d SET consumer=$4, state='pending', lease_id=NULL, lease_until=NULL FROM cairn.agent_event e
+		WHERE d.event_id=e.event_id AND `+handoffMovableDeliveries+` RETURNING d.delivery_id::text`,
+		repo, oldPrincipal, completingDeliveryID, newPrincipal)
 	if err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	var movedIDs []string
 	for delivRows.Next() {
 		var did string
 		if err = delivRows.Scan(&did); err != nil {
 			delivRows.Close()
-			return 0, 0, err
+			return none, err
 		}
 		movedIDs = append(movedIDs, did)
 	}
 	delivRows.Close()
 	if err = delivRows.Err(); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	transferredDeliveries := len(movedIDs)
 	if len(movedIDs) > 0 {
 		if _, err = tx.Exec(ctx, `UPDATE cairn.agent_closure_reservation SET expected_sender=$3, revision=revision+1, transitioned_at=clock_timestamp() WHERE repo=$1 AND state='reserved' AND expected_sender=$2 AND request_delivery_id=ANY($4::uuid[])`, repo, oldPrincipal, newPrincipal, movedIDs); err != nil {
-			return 0, 0, err
+			return none, err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE cairn.agent_response_group_member m SET consumer=$2 WHERE m.delivery_id=ANY($3::uuid[]) AND m.consumer=$1 AND NOT EXISTS(SELECT 1 FROM cairn.agent_response_group_member dup WHERE dup.event_id=m.event_id AND dup.consumer=$2)`, oldPrincipal, newPrincipal, movedIDs); err != nil {
-			return 0, 0, err
+			return none, err
 		}
 	}
 	if _, err := tx.Exec(ctx, `WITH dup_waits AS (
@@ -607,40 +719,54 @@ func (s *Store) transferCoordinatorStateTx(ctx context.Context, tx pgx.Tx, repo,
 		RETURNING w.wait_uuid
 	) UPDATE cairn.agent_closure_reservation r SET state='released', release_reason='wait_cancelled', released_by=$4, revision=r.revision+1, transitioned_at=clock_timestamp()
 	  FROM dup_waits WHERE r.wait_uuid=dup_waits.wait_uuid AND r.state='reserved'`, repo, oldPrincipal, newAgentID, caller); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE cairn.agent_wait w SET owner_principal=$3, owner_agent_uuid=$4::uuid, creation_execution_uuid=$5::uuid, profile_binding_id=$6 WHERE w.collection=$1 AND w.owner_principal=$2 AND (w.state='waiting' OR EXISTS(SELECT 1 FROM cairn.agent_wait_outbox o WHERE o.wait_uuid=w.wait_uuid AND o.state='pending'))`,
 		repo, oldPrincipal, newPrincipal, newAgentID, newExecID, newBinding); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE cairn.agent_closure_reservation SET recipient=$3, revision=revision+1, transitioned_at=clock_timestamp() WHERE repo=$1 AND recipient=$2 AND state='reserved'`, repo, oldPrincipal, newPrincipal); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 
 	supportedOrganic, err := s.recipientSupportsNextOrganicTurnTx(ctx, tx, repo, newPrincipal)
 	if err != nil {
-		return 0, 0, err
+		return none, err
 	}
+	recipientChanged := 0
 	if supportedOrganic {
 		oTag, oErr := tx.Exec(ctx, `UPDATE cairn.agent_organic_notice SET recipient_agent_id=$3::uuid, recipient_inbox=$4 WHERE repo=$1 AND recipient_inbox=$2 AND state='queued' AND expires_at>clock_timestamp() AND restore_generation=$5`, repo, oldPrincipal, newAgentID, newPrincipal, generation)
 		if oErr != nil {
-			return 0, 0, oErr
+			return none, oErr
 		}
-		transferredDeliveries += int(oTag.RowsAffected())
+		recipientChanged = int(oTag.RowsAffected())
+		transferredDeliveries += recipientChanged
 	} else {
 		if _, oErr := tx.Exec(ctx, `UPDATE cairn.agent_organic_notice q SET state='unavailable', unavailable_reason='superseded' WHERE q.repo=$1 AND q.recipient_inbox=$2 AND q.state='queued' AND q.expires_at>clock_timestamp() AND q.restore_generation=$4 AND EXISTS(SELECT 1 FROM cairn.agent_delivery dup WHERE dup.event_id=q.event_id AND dup.consumer=$3)`, repo, oldPrincipal, newPrincipal, generation); oErr != nil {
-			return 0, 0, oErr
+			return none, oErr
 		}
-		oTag, oErr := tx.Exec(ctx, `WITH converted AS (UPDATE cairn.agent_organic_notice SET state='unavailable', unavailable_reason='coordinator_handoff' WHERE repo=$1 AND recipient_inbox=$2 AND state='queued' AND expires_at>clock_timestamp() AND restore_generation=$4 RETURNING reserved_delivery_id, event_id) INSERT INTO cairn.agent_delivery(delivery_id, event_id, consumer) SELECT reserved_delivery_id, event_id, $3 FROM converted`, repo, oldPrincipal, newPrincipal, generation)
+		convRows, oErr := tx.Query(ctx, `WITH converted AS (UPDATE cairn.agent_organic_notice SET state='unavailable', unavailable_reason='coordinator_handoff' WHERE repo=$1 AND recipient_inbox=$2 AND state='queued' AND expires_at>clock_timestamp() AND restore_generation=$4 RETURNING reserved_delivery_id, event_id) INSERT INTO cairn.agent_delivery(delivery_id, event_id, consumer) SELECT reserved_delivery_id, event_id, $3 FROM converted RETURNING delivery_id::text`, repo, oldPrincipal, newPrincipal, generation)
 		if oErr != nil {
-			return 0, 0, oErr
+			return none, oErr
 		}
-		transferredDeliveries += int(oTag.RowsAffected())
+		for convRows.Next() {
+			var did string
+			if oErr = convRows.Scan(&did); oErr != nil {
+				convRows.Close()
+				return none, oErr
+			}
+			movedIDs = append(movedIDs, did)
+			transferredDeliveries++
+		}
+		convRows.Close()
+		if oErr = convRows.Err(); oErr != nil {
+			return none, oErr
+		}
 	}
 
 	subRows, err := tx.Query(ctx, `SELECT topic, filter FROM cairn.agent_subscription WHERE repo=$1 AND consumer=$2 AND active`, repo, oldPrincipal)
 	if err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	type subEntry struct {
 		topic  string
@@ -651,26 +777,31 @@ func (s *Store) transferCoordinatorStateTx(ctx context.Context, tx pgx.Tx, repo,
 		var se subEntry
 		if err = subRows.Scan(&se.topic, &se.filter); err != nil {
 			subRows.Close()
-			return 0, 0, err
+			return none, err
 		}
 		subs = append(subs, se)
 	}
 	subRows.Close()
 	if err = subRows.Err(); err != nil {
-		return 0, 0, err
+		return none, err
 	}
 	for _, se := range subs {
 		if _, err = tx.Exec(ctx, `INSERT INTO cairn.agent_subscription_change(repo, consumer, topic, active, filter) VALUES($1,$2,$3,false,NULL),($1,$4,$3,true,$5::jsonb)`, repo, oldPrincipal, se.topic, newPrincipal, se.filter); err != nil {
-			return 0, 0, err
+			return none, err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE cairn.agent_subscription SET active=false, filter=NULL, changed_at=clock_timestamp() WHERE repo=$1 AND consumer=$2 AND topic=$3`, repo, oldPrincipal, se.topic); err != nil {
-			return 0, 0, err
+			return none, err
 		}
 		if _, err = tx.Exec(ctx, `INSERT INTO cairn.agent_subscription(repo, consumer, topic, active, filter, changed_at) VALUES($1,$2,$3,true,$4::jsonb,clock_timestamp()) ON CONFLICT(repo, consumer, topic) DO UPDATE SET active=true, filter=excluded.filter, changed_at=clock_timestamp()`, repo, newPrincipal, se.topic, se.filter); err != nil {
-			return 0, 0, err
+			return none, err
 		}
 	}
-	return transferredDeliveries, len(subs), nil
+	return coordinatorTransfer{
+		deliveries:              transferredDeliveries,
+		subscriptions:           len(subs),
+		recipientChangedNotices: recipientChanged,
+		movedDeliveryIDs:        movedIDs,
+	}, nil
 }
 
 // releaseManagedCoordinatorTx publishes a terminal role to the launcher in the
@@ -838,7 +969,13 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 			reason = "explicit coordinator handoff"
 		}
 	}
-	delivCount, subCount, err := s.transferCoordinatorStateTx(ctx, tx, req.Repo, req.Campaign, oldPrincipal, toAgent.Inbox, toAgent.AgentID, toAgent.ExecutionID, toBinding, caller, generation, req.DeliveryID)
+	transfer, err := s.transferCoordinatorStateTx(ctx, tx, req.Repo, req.Campaign, oldPrincipal, toAgent.Inbox, toAgent.AgentID, toAgent.ExecutionID, toBinding, caller, generation, req.DeliveryID)
+	if err != nil {
+		return empty, err
+	}
+	delivCount, subCount := transfer.deliveries, transfer.subscriptions
+	// Read after the move, in the same transaction and under the same lock.
+	moved, movedTotal, err := listHandoffDeliveriesTx(ctx, tx, dest.AllowLocal, `d.delivery_id=ANY($1::uuid[])`, transfer.movedDeliveryIDs)
 	if err != nil {
 		return empty, err
 	}
@@ -922,6 +1059,10 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 		ReplyEventID:             replyEventID,
 		TransferredDeliveries:    delivCount,
 		TransferredSubscriptions: subCount,
+		MovedDeliveries:          &moved,
+		MovedDeliveriesOmitted:   movedTotal - len(moved),
+		RecipientChangedNotices:  transfer.recipientChangedNotices,
+		FromSessionStopped:       predPtr != nil,
 		Status:                   status,
 	}, nil
 }

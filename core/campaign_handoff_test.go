@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +11,45 @@ import (
 
 	"github.com/google/uuid"
 )
+
+// handoffWire reads the delivery lists of a handoff receipt or a handoff-check
+// status through their JSON wire form.
+type handoffWire struct {
+	MovedDeliveries         *[]handoffWireDelivery `json:"moved_deliveries"`
+	MovedDeliveriesOmitted  int                    `json:"moved_deliveries_omitted"`
+	RecipientChangedNotices int                    `json:"recipient_changed_notices"`
+	FromSessionStopped      *bool                  `json:"from_session_stopped"`
+	WouldMove               *struct {
+		Deliveries     int                    `json:"deliveries"`
+		Listed         bool                   `json:"listed"`
+		Entries        *[]handoffWireDelivery `json:"entries"`
+		EntriesOmitted int                    `json:"entries_omitted"`
+		QueuedNotices  *int                   `json:"queued_notices"`
+	} `json:"would_move"`
+}
+
+type handoffWireDelivery struct {
+	DeliveryID string    `json:"delivery_id"`
+	EventID    string    `json:"event_id"`
+	Kind       string    `json:"kind"`
+	From       string    `json:"from"`
+	Summary    string    `json:"summary"`
+	CreatedAt  time.Time `json:"created_at"`
+	AgeSeconds *int64    `json:"age_seconds"`
+}
+
+func readHandoffWire(t *testing.T, v any) handoffWire {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w handoffWire
+	if err := json.Unmarshal(raw, &w); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
 
 func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplicateMessages(t *testing.T) {
 	ctx := context.Background()
@@ -123,6 +164,35 @@ func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplic
 		t.Fatalf("expected ShouldHandoff after 2 compactions: %+v %v", st2, err)
 	}
 
+	if w := readHandoffWire(t, skipRes); w.MovedDeliveries != nil || w.FromSessionStopped != nil {
+		t.Fatalf("a handoff that was not performed lists no deliveries: %+v", w)
+	}
+
+	// handoff-check: the holder sees the delivery that would move now (M2, not
+	// the settled M1 or root1's own R1). A session that is not the holder gets
+	// the counts only.
+	holderCheck, err := root1View.CheckCoordinatorHandoff(ctx, CheckCoordinatorHandoffRequest{Repo: f.repo, Campaign: "alpha"}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hw := readHandoffWire(t, holderCheck).WouldMove
+	if hw == nil || !hw.Listed || hw.Deliveries != 1 || hw.EntriesOmitted != 0 || hw.QueuedNotices == nil || *hw.QueuedNotices != 0 ||
+		hw.Entries == nil || len(*hw.Entries) != 1 {
+		t.Fatalf("holder handoff-check preview: %+v", hw)
+	}
+	if e := (*hw.Entries)[0]; e.DeliveryID == "" || e.EventID != m2.Event.EventID || e.Kind != "notice" || e.From != leadA.Inbox || e.CreatedAt.IsZero() || e.AgeSeconds == nil {
+		t.Fatalf("holder handoff-check entry: %+v", e)
+	}
+	previewDelivery := (*hw.Entries)[0].DeliveryID
+	profileCheck, err := f.receiver.CheckCoordinatorHandoff(ctx, CheckCoordinatorHandoffRequest{Repo: f.repo, Campaign: "alpha"}, f.dest)
+	if pw := readHandoffWire(t, profileCheck).WouldMove; err != nil || pw == nil || !pw.Listed || pw.Entries == nil || len(*pw.Entries) != 1 {
+		t.Fatalf("profile owner handoff-check preview: %+v %v", pw, err)
+	}
+	outsiderCheck, err := leadAView.CheckCoordinatorHandoff(ctx, CheckCoordinatorHandoffRequest{Repo: f.repo, Campaign: "alpha"}, f.dest)
+	if ow := readHandoffWire(t, outsiderCheck).WouldMove; err != nil || ow == nil || ow.Listed || ow.Deliveries != 1 || ow.Entries != nil {
+		t.Fatalf("a session that is not the holder must get the counts only: %+v %v", ow, err)
+	}
+
 	// Perform Handoff 1 (root1 -> root2 via NewSession): writes handoff record, transfers role/alpha/root, M2, subscriptions, and stops root1!
 	ho1ReqID := uuid.NewString()
 	ho1Req := HandoffCampaignCoordinatorRequest{
@@ -150,6 +220,27 @@ func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplic
 	ho1Replay, err := root1View.HandoffCampaignCoordinator(ctx, ho1Req, f.dest)
 	if err != nil || ho1Replay.HandoffID != ho1.HandoffID || !ho1Replay.Performed {
 		t.Fatalf("expected idempotent replay of Handoff 1 on stopped root1View, got %+v %v", ho1Replay, err)
+	}
+	// The receipt lists the delivery that moved, says the outgoing session
+	// stopped, and its replay returns the same list.
+	hw1 := readHandoffWire(t, ho1)
+	if hw1.MovedDeliveries == nil || len(*hw1.MovedDeliveries) != 1 || hw1.MovedDeliveriesOmitted != 0 || hw1.RecipientChangedNotices != 0 ||
+		hw1.FromSessionStopped == nil || !*hw1.FromSessionStopped {
+		t.Fatalf("Handoff 1 receipt lists: %+v", hw1)
+	}
+	if e := (*hw1.MovedDeliveries)[0]; e.DeliveryID != previewDelivery || e.EventID != m2.Event.EventID || e.Kind != "notice" || e.From != leadA.Inbox || e.CreatedAt.IsZero() || e.AgeSeconds == nil || *e.AgeSeconds < 0 {
+		t.Fatalf("Handoff 1 moved entry: %+v", e)
+	}
+	if hwReplay := readHandoffWire(t, ho1Replay); !reflect.DeepEqual(hwReplay, hw1) {
+		t.Fatalf("replay changed the receipt lists: %+v, want %+v", hwReplay, hw1)
+	}
+	// A receipt stored before these fields existed still decodes and replays without them.
+	var oldReceipt CoordinatorHandoffResult
+	if err := json.Unmarshal([]byte(`{"performed":true,"handoff_id":"`+ho1.HandoffID+`","transferred_deliveries":1,"transferred_subscriptions":1}`), &oldReceipt); err != nil {
+		t.Fatal(err)
+	}
+	if w := readHandoffWire(t, oldReceipt); !oldReceipt.Performed || oldReceipt.TransferredDeliveries != 1 || w.MovedDeliveries != nil || w.FromSessionStopped != nil {
+		t.Fatalf("old receipt: %+v %+v", oldReceipt, w)
 	}
 	nonReplayReq := ho1Req
 	nonReplayReq.RequestID = uuid.NewString()
@@ -253,6 +344,10 @@ func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplic
 	}, f.dest)
 	if err != nil || !ho2.Performed || ho2.ToPrincipal != root3.Inbox || ho2.TransferredDeliveries != 0 {
 		t.Fatalf("Handoff 2 (age -> pre-subscribed root3) failed: %+v %v", ho2, err)
+	}
+	// Nothing moved (dupEv was superseded): an empty list, not an absent field.
+	if w := readHandoffWire(t, ho2); w.MovedDeliveries == nil || len(*w.MovedDeliveries) != 0 || w.FromSessionStopped == nil || !*w.FromSessionStopped {
+		t.Fatalf("Handoff 2 receipt lists: %+v", w)
 	}
 	// Drain dupEv on root3 (exactly 1 copy, not duplicated!).
 	nxDup, err := root3View.NextEvent(ctx, NextEventRequest{Repo: f.repo, LeaseSeconds: 60}, f.dest)

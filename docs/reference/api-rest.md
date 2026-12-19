@@ -82,6 +82,19 @@ contains the complete catalog and encoded request limits.
 | Inspect and close own reply obligations | `event-closures`, `event-close-replies` |
 | Host session delivery and worker pools | `session-inbox-*`, `session-quiescence`, `session-delivery-observe`, `wake-*`, `worker-*`, `pool-list` |
 
+A performed `ledger-handoff` receipt lists the deliveries that moved to the
+successor in `moved_deliveries`: at most 50 entries, each with `delivery_id`,
+`event_id`, `kind`, `from`, `summary`, `created_at` and `age_seconds`, and an
+empty list when nothing moved. `moved_deliveries_omitted` counts the entries
+left out and `recipient_changed_notices` counts queued notices that only
+changed recipient, so `transferred_deliveries` is the listed entries plus those
+two counts. `from_session_stopped` is true when the outgoing session was
+stopped. A receipt stored before these fields existed replays without them.
+`ledger-handoff-check` returns `would_move` with the deliveries that would move
+now, in the same entry form, and the number of queued notices. Only the holder
+session, its profile owner or an operator receives the entries; other callers
+receive the counts.
+
 For example, session registration is `/v1/agent-register`, and publishing an
 event is `/v1/event-publish`. The CLI's `ack` and `complete` commands both map
 to `event-complete` with different dispositions. Some listed operations require

@@ -8212,6 +8212,44 @@
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.ContextPins"
       },
+      "core.CoordinatorHandoffPreview": {
+        "properties": {
+          "deliveries": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/core.HandoffMove"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "entries_omitted": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "listed": {
+            "type": "boolean"
+          },
+          "queued_notices": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deliveries",
+          "listed",
+          "queued_notices"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.CoordinatorHandoffPreview"
+      },
       "core.CoordinatorHandoffResult": {
         "properties": {
           "campaign": {
@@ -8219,6 +8257,9 @@
           },
           "from_principal": {
             "type": "string"
+          },
+          "from_session_stopped": {
+            "type": "boolean"
           },
           "handoff": {
             "anyOf": [
@@ -8233,8 +8274,27 @@
           "handoff_id": {
             "type": "string"
           },
+          "moved_deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/core.HandoffMove"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "moved_deliveries_omitted": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
           "performed": {
             "type": "boolean"
+          },
+          "recipient_changed_notices": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
           },
           "reply_event_id": {
             "type": "string"
@@ -8347,6 +8407,16 @@
           },
           "stopped": {
             "type": "boolean"
+          },
+          "would_move": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.CoordinatorHandoffPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -13818,6 +13888,44 @@
         ],
         "type": "object",
         "x-go-type": "github.com/halbritt/cairn/core.HandoffItemStatus"
+      },
+      "core.HandoffMove": {
+        "properties": {
+          "age_seconds": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "delivery_id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "age_seconds",
+          "created_at",
+          "delivery_id",
+          "event_id",
+          "from",
+          "kind"
+        ],
+        "type": "object",
+        "x-go-type": "github.com/halbritt/cairn/core.HandoffMove"
       },
       "core.HandoffRequestStatus": {
         "properties": {
