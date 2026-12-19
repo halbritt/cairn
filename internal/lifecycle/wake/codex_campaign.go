@@ -62,7 +62,6 @@ func (a *CodexAppConn) Close() error {
 }
 
 func (a *CodexAppConn) StartThread(ctx context.Context, cwd, model, approvalPolicy, sandbox string) (string, error) {
-	a.refreshDeadline(ctx, 15*time.Second)
 	params := map[string]any{
 		"cwd":       cwd,
 		"ephemeral": false,
@@ -76,7 +75,7 @@ func (a *CodexAppConn) StartThread(ctx context.Context, cwd, model, approvalPoli
 	if sandbox != "" {
 		params["sandbox"] = sandbox
 	}
-	res, err := a.rpc.call("thread/start", params, false)
+	res, err := a.call(ctx, "thread/start", params)
 	if err != nil {
 		return "", err
 	}
@@ -84,12 +83,11 @@ func (a *CodexAppConn) StartThread(ctx context.Context, cwd, model, approvalPoli
 }
 
 func (a *CodexAppConn) ResumeThread(ctx context.Context, threadID, cwd string) (string, error) {
-	a.refreshDeadline(ctx, 15*time.Second)
 	params := map[string]any{"threadId": threadID}
 	if cwd != "" {
 		params["cwd"] = cwd
 	}
-	res, err := a.rpc.call("thread/resume", params, false)
+	res, err := a.call(ctx, "thread/resume", params)
 	if err != nil {
 		return "", err
 	}
@@ -97,8 +95,7 @@ func (a *CodexAppConn) ResumeThread(ctx context.Context, threadID, cwd string) (
 }
 
 func (a *CodexAppConn) StartTurn(ctx context.Context, threadID, prompt string) (string, error) {
-	a.refreshDeadline(ctx, 15*time.Second)
-	res, err := a.rpc.call("turn/start", map[string]any{
+	res, err := a.call(ctx, "turn/start", map[string]any{
 		"threadId": threadID,
 		"input": []any{
 			map[string]any{
@@ -107,7 +104,7 @@ func (a *CodexAppConn) StartTurn(ctx context.Context, threadID, prompt string) (
 				"textElements": []any{},
 			},
 		},
-	}, false)
+	})
 	if err != nil {
 		return "", err
 	}
@@ -119,83 +116,159 @@ func (a *CodexAppConn) StartTurn(ctx context.Context, threadID, prompt string) (
 	return turnID, nil
 }
 
-func (a *CodexAppConn) WaitTurn(ctx context.Context, threadID, turnID string, timeout time.Duration) (CodexTurnResult, error) {
-	deadline := a.now().Add(timeout)
-	var out CodexTurnResult
-	out.TurnID = turnID
+// A campaign keeps one app-server connection across many turns. A single
+// completion may contain all its tool items. Bound each assembled message,
+// including continuation frames, independently of the ordinary wake budget.
+const codexCampaignMessageBytes = 8 << 20
+
+// Poll inside the reader used by io.ReadFull. A poll timeout is not the
+// start of another WebSocket frame, even if the previous read was short.
+type campaignReader struct {
+	ctx      context.Context
+	ws       *codexWSConn
+	now      func() time.Time
+	deadline time.Time
+}
+
+func (r campaignReader) Read(p []byte) (int, error) {
 	for {
+		if err := r.ctx.Err(); err != nil {
+			return 0, err
+		}
+		left := r.deadline.Sub(r.now())
+		if left <= 0 {
+			return 0, context.DeadlineExceeded
+		}
+		if d, ok := r.ctx.Deadline(); ok {
+			left = min(left, time.Until(d))
+		}
+		if left <= 0 {
+			return 0, context.DeadlineExceeded
+		}
+		r.ws.setTimeout(min(left, 2*time.Second))
+		n, err := r.ws.reader.Read(p)
+		if !isTimeoutErr(err) {
+			return n, err
+		}
+		if n > 0 {
+			return n, nil
+		}
+	}
+}
+
+// Decode just the control fields. A large completed turn may include all
+// prior tool output, which the launcher does not need to retain or log.
+type codexTurnNotice struct {
+	Method string
+	Params struct {
+		ThreadID string
+		TurnID   string
+		codexProblem
+		Turn struct {
+			ID     string
+			Status string
+			codexProblem
+		}
+	}
+}
+
+type codexProblem struct {
+	Error          map[string]any
+	Message        string
+	Code           any
+	CodexErrorInfo any
+}
+
+func (r *CodexTurnResult) observeProblem(p codexProblem) {
+	code, text, quota := classifyCodexErrorParams(map[string]any{
+		"message": p.Message, "code": p.Code, "codexErrorInfo": p.CodexErrorInfo,
+	})
+	if p.Error != nil {
+		code, text, quota = classifyCodexErrorParams(p.Error)
+	}
+	if r.ProviderQuota && !quota {
+		return
+	}
+	if code != "" {
+		r.FailureCode = code
+	}
+	if text != "" {
+		r.FailureMessage = text
+	}
+	r.ProviderQuota = r.ProviderQuota || quota
+}
+
+func (a *CodexAppConn) WaitTurn(ctx context.Context, threadID, turnID string, timeout time.Duration) (CodexTurnResult, error) {
+	out := CodexTurnResult{TurnID: turnID}
+	if threadID == "" || turnID == "" {
+		return out, &CodexQueueError{Message: "native Codex requires a thread and turn id"}
+	}
+	r := campaignReader{ctx: ctx, ws: a.ws, now: a.now, deadline: a.now().Add(timeout)}
+	for {
+		raw, err := a.ws.recvTextFrom(r, codexCampaignMessageBytes)
+		if err != nil {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return out, errors.New("timed out waiting for codex turn completion")
+			}
+			return out, err
+		}
+		var msg codexTurnNotice
+		if json.Unmarshal(raw, &msg) != nil {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
-		left := deadline.Sub(a.now())
-		if left <= 0 {
+		if !a.now().Before(r.deadline) {
 			return out, errors.New("timed out waiting for codex turn completion")
 		}
-		a.ws.setTimeout(min(left, 2*time.Second))
-		raw, err := a.ws.recvText()
-		if err != nil {
-			if isTimeoutErr(err) {
-				continue
-			}
-			return out, err
-		}
-		var msg map[string]any
-		if json.Unmarshal(raw, &msg) != nil || msg == nil {
+		p := msg.Params
+		if p.ThreadID != threadID || (p.Turn.ID == "" && p.TurnID == "") ||
+			(p.Turn.ID != "" && p.Turn.ID != turnID) || (p.TurnID != "" && p.TurnID != turnID) {
 			continue
 		}
-		method, _ := msg["method"].(string)
-		params, _ := msg["params"].(map[string]any)
-		if tid, _ := params["threadId"].(string); tid != "" && tid != threadID {
-			continue
-		}
-		switch method {
+		switch msg.Method {
 		case "error":
-			code, text, quota := classifyCodexErrorParams(params)
-			if text != "" {
-				out.FailureCode = code
-				out.FailureMessage = text
-				out.ProviderQuota = out.ProviderQuota || quota
-			}
+			out.observeProblem(p.codexProblem)
 		case "turn/failed", "turn/cancelled":
-			if id := notificationTurnID(params); id != "" && turnID != "" && id != turnID {
-				continue
-			}
-			out.TerminalClass = strings.TrimPrefix(method, "turn/")
-			code, text, quota := classifyCodexErrorParams(params)
-			if code != "" {
-				out.FailureCode = code
-			}
-			if text != "" {
-				out.FailureMessage = text
-			}
-			out.ProviderQuota = out.ProviderQuota || quota
+			out.TerminalClass = strings.TrimPrefix(msg.Method, "turn/")
+			out.observeProblem(p.codexProblem)
+			out.observeProblem(p.Turn.codexProblem)
 			return out, nil
 		case "turn/completed":
-			if id := notificationTurnID(params); id != "" && turnID != "" && id != turnID {
-				continue
-			}
-			turnMap, _ := params["turn"].(map[string]any)
-			status, _ := turnMap["status"].(string)
-			if status == "failed" {
+			switch p.Turn.Status {
+			case "failed":
 				out.TerminalClass = "failed"
-				code, text, quota := classifyCodexErrorParams(turnMap)
-				out.FailureCode, out.FailureMessage, out.ProviderQuota = code, text, out.ProviderQuota || quota
-			} else if status == "interrupted" || status == "cancelled" {
+				out.observeProblem(p.codexProblem)
+				out.observeProblem(p.Turn.codexProblem)
+			case "interrupted", "cancelled":
 				out.TerminalClass = "cancelled"
-			} else {
+			case "completed":
 				out.TerminalClass = "completed"
+			default:
+				return out, &CodexQueueError{Message: "native Codex returned an unknown turn status"}
 			}
 			return out, nil
 		}
 	}
 }
 
-func (a *CodexAppConn) refreshDeadline(ctx context.Context, d time.Duration) {
-	deadline := a.now().Add(d)
+func (a *CodexAppConn) call(ctx context.Context, method string, params map[string]any) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	deadline := a.now().Add(15 * time.Second)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
 	a.rpc.Deadline = deadline
+	r := campaignReader{ctx: ctx, ws: a.ws, now: a.now, deadline: deadline}
+	return a.rpc.callWithReader(method, params, false, func() ([]byte, error) {
+		return a.ws.recvTextFrom(r, codexCampaignMessageBytes)
+	})
 }
 
 func extractThreadID(res map[string]any) (string, error) {
@@ -205,18 +278,6 @@ func extractThreadID(res map[string]any) (string, error) {
 		return "", &CodexQueueError{Message: "native Codex returned no thread id"}
 	}
 	return id, nil
-}
-
-func notificationTurnID(params map[string]any) string {
-	if turnMap, ok := params["turn"].(map[string]any); ok {
-		if id, ok := turnMap["id"].(string); ok {
-			return id
-		}
-	}
-	if id, ok := params["turnId"].(string); ok {
-		return id
-	}
-	return ""
 }
 
 func classifyCodexErrorParams(m map[string]any) (string, string, bool) {

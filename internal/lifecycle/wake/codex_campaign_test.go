@@ -137,7 +137,7 @@ func TestOpenCodexAppServerExceedsOneMiBLifetimeReads(t *testing.T) {
 				resp, _ := json.Marshal(map[string]any{"id": id, "result": map[string]any{"ok": true}})
 				_ = writeTestWSFrame(conn, resp)
 			case "thread/start":
-				resp, _ := json.Marshal(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{"id": "thr-big"}}})
+				resp, _ := json.Marshal(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{"id": "thr-big", "preview": strings.Repeat("x", CodexMaxPeerBytes+1)}}})
 				_ = writeTestWSFrame(conn, resp)
 			case "turn/start":
 				resp, _ := json.Marshal(map[string]any{"id": id, "result": map[string]any{"turn": map[string]any{"id": "turn-big"}}})
@@ -156,7 +156,7 @@ func TestOpenCodexAppServerExceedsOneMiBLifetimeReads(t *testing.T) {
 				}
 				fin, _ := json.Marshal(map[string]any{
 					"method": "turn/completed",
-					"params": map[string]any{"threadId": "thr-big", "turn": map[string]any{"id": "turn-big", "status": "completed"}},
+					"params": map[string]any{"threadId": "thr-big", "turn": map[string]any{"id": "turn-big", "status": "completed", "items": []string{strings.Repeat("x", CodexMaxPeerBytes+1)}}},
 				})
 				_ = writeTestWSFrame(conn, fin)
 			}

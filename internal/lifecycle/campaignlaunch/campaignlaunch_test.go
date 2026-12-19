@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1001,6 +1002,12 @@ func TestCodexRetryEarlyHookBind(t *testing.T) {
 	runCodexFirstTurn(t, "early")
 }
 
+func TestCodexCampaignFailureAfterLargeNotification(t *testing.T) {
+	for _, mode := range []string{"large-auth", "quota-disconnect", "oversize"} {
+		t.Run(mode, func(t *testing.T) { runCodexFirstTurn(t, mode) })
+	}
+}
+
 func runCodexFirstTurn(t *testing.T, mode string) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -1038,8 +1045,10 @@ def send_frame(conn, obj):
     payload = json.dumps(obj).encode()
     if len(payload) < 126:
         hdr = bytes([0x81, len(payload)])
-    else:
+    elif len(payload)<65536:
         hdr = struct.pack("!BBH", 0x81, 126, len(payload))
+    else:
+        hdr = struct.pack("!BBQ", 0x81, 127, len(payload))
     conn.sendall(hdr + payload)
 
 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -1080,6 +1089,15 @@ while True:
         send_frame(conn, {"id": mid, "result": {"thread": {"id": "thr-401"}}})
     elif m == "turn/start":
         send_frame(conn, {"id": mid, "result": {"turn": {"id": "turn-401"}}})
+        mode="` + mode + `"
+        if mode=="oversize":
+            conn.sendall(struct.pack("!BBQ",0x81,127,8388609))
+            break
+        if mode=="large-auth":
+            send_frame(conn, {"method":"item/completed", "params":{"threadId":"thr-401","turnId":"turn-401","item":{"text":"private-fixture-data"*80000}}})
+        if mode=="quota-disconnect":
+            send_frame(conn, {"method":"error","params":{"threadId":"thr-401","turnId":"turn-401","error":{"message":"usage limit reached private-fixture-data"}}})
+            break
         send_frame(conn, {"method": "turn/failed", "params": {"threadId": "thr-401", "turn": {"id": "turn-401"}, "error": {"message": "HTTP 401 unauthorized", "code": "http_connection_failed_401"}}})
         break
 `
@@ -1133,8 +1151,26 @@ while True:
 	if len(api.leaves) != 1 || api.leaves[0].AgentID != agentID || api.leaves[0].ExecutionID != execID {
 		t.Fatalf("expected LeaveSession cleanup for Codex hook session, got %+v", api.leaves)
 	}
-	if len(api.fails) != 1 || api.fails[0]["code"] != "authentication_failed" {
-		t.Fatalf("expected FailLaunch authentication_failed, got %+v", api.fails)
+	want := "authentication_failed"
+	if mode == "quota-disconnect" {
+		want = "quota_exhausted"
+	}
+	if mode == "oversize" {
+		want = "role_run_failed"
+	}
+	if len(api.fails) != 1 || api.fails[0]["code"] != want || strings.Contains(fmt.Sprint(api.fails), "private-fixture-data") {
+		t.Fatalf("expected one %s, got %+v", want, api.fails)
+	}
+	if mode == "oversize" {
+		if !strings.Contains(err.Error(), "8 MiB") {
+			t.Fatalf("wrong cap error: %v", err)
+		}
+		return
+	}
+	data, readErr := os.ReadFile(filepath.Join(cfg.StateDirectory, "health-alerts", attemptID+".json"))
+	var alert HealthAlert
+	if readErr != nil || json.Unmarshal(data, &alert) != nil || alert.AttemptID != attemptID || alert.Code != want || strings.Contains(string(data), "private-fixture-data") {
+		t.Fatalf("missing or invalid %s alert: %v", want, readErr)
 	}
 }
 

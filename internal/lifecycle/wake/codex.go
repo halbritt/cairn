@@ -498,10 +498,14 @@ func (c *codexWSConn) writeMaskedFrame(opcode byte, payload []byte) error {
 }
 
 func (c *codexWSConn) recvText() ([]byte, error) {
+	return c.recvTextFrom(c.reader, CodexMaxPeerBytes)
+}
+
+func (c *codexWSConn) recvTextFrom(reader io.Reader, limit int) ([]byte, error) {
 	var msg []byte
 	for {
 		var hdr [2]byte
-		if _, err := io.ReadFull(c.reader, hdr[:]); err != nil {
+		if _, err := io.ReadFull(reader, hdr[:]); err != nil {
 			return nil, err
 		}
 		fin := hdr[0]&0x80 != 0
@@ -511,28 +515,34 @@ func (c *codexWSConn) recvText() ([]byte, error) {
 		switch length {
 		case 126:
 			var ext [2]byte
-			if _, err := io.ReadFull(c.reader, ext[:]); err != nil {
+			if _, err := io.ReadFull(reader, ext[:]); err != nil {
 				return nil, err
 			}
 			length = uint64(binary.BigEndian.Uint16(ext[:]))
 		case 127:
 			var ext [8]byte
-			if _, err := io.ReadFull(c.reader, ext[:]); err != nil {
+			if _, err := io.ReadFull(reader, ext[:]); err != nil {
 				return nil, err
 			}
 			length = binary.BigEndian.Uint64(ext[:])
 		}
-		if length > uint64(CodexMaxPeerBytes) {
+		if length > uint64(limit) || opcode <= 2 && length > uint64(limit-len(msg)) {
+			if limit == codexCampaignMessageBytes {
+				return nil, &CodexQueueError{Message: "native campaign message exceeded 8 MiB byte limit"}
+			}
 			return nil, &CodexQueueError{Message: "native queue response exceeded byte limit"}
+		}
+		if limit == codexCampaignMessageBytes && opcode >= 8 && (!fin || length > 125) {
+			return nil, &CodexQueueError{Message: "invalid native campaign control frame"}
 		}
 		var mask [4]byte
 		if masked {
-			if _, err := io.ReadFull(c.reader, mask[:]); err != nil {
+			if _, err := io.ReadFull(reader, mask[:]); err != nil {
 				return nil, err
 			}
 		}
 		payload := make([]byte, int(length))
-		if _, err := io.ReadFull(c.reader, payload); err != nil {
+		if _, err := io.ReadFull(reader, payload); err != nil {
 			return nil, err
 		}
 		if masked {
@@ -549,9 +559,10 @@ func (c *codexWSConn) recvText() ([]byte, error) {
 		case 10: // Pong
 			continue
 		case 0, 1, 2:
-			msg = append(msg, payload...)
-			if len(msg) > CodexMaxPeerBytes {
-				return nil, &CodexQueueError{Message: "native queue response exceeded byte limit"}
+			if len(msg) == 0 {
+				msg = payload
+			} else {
+				msg = append(msg, payload...)
 			}
 			if fin {
 				return msg, nil
@@ -586,6 +597,12 @@ func (r *codexRPC) remaining(sent bool) (time.Duration, error) {
 }
 
 func (r *codexRPC) call(method string, params map[string]any, busyOK bool) (map[string]any, error) {
+	return r.callWithReader(method, params, busyOK, r.ws.recvText)
+}
+
+// Keep the ordinary queue reader and the continuing campaign reader separate.
+// Each call owns its context and deadline, even across multiple notifications.
+func (r *codexRPC) callWithReader(method string, params map[string]any, busyOK bool, read func() ([]byte, error)) (map[string]any, error) {
 	if r.beforeCall != nil {
 		r.beforeCall(method, r)
 	}
@@ -612,7 +629,7 @@ func (r *codexRPC) call(method string, params map[string]any, busyOK bool) (map[
 			return nil, err
 		}
 		r.ws.setTimeout(left)
-		raw, err := r.ws.recvText()
+		raw, err := read()
 		if err != nil {
 			return nil, err
 		}

@@ -102,19 +102,24 @@ func executeCodexTurn(ctx context.Context, conn *wake.CodexAppConn, cfg Config, 
 		return err
 	}
 	res, err := conn.WaitTurn(ctx, threadID, turnID, timeout)
+	// A transport failure must not turn a provider stop into a generic
+	// launch error that could be treated as retryable capacity.
+	if res.ProviderQuota {
+		state.absorbHookSessionForCleanup(threadID)
+		code := res.FailureCode
+		if code != "authentication_failed" && code != "quota_exhausted" {
+			code = "quota_exhausted"
+		}
+		// The provider text may quote the task. Keep only the classification
+		// when persisting the alert or failure.
+		return &ProviderFailureError{Code: code, Message: "Codex subscription unavailable: " + code, Quota: true}
+	}
 	if err != nil {
 		state.absorbHookSessionForCleanup(threadID)
 		return err
 	}
 	if res.TerminalClass == "failed" {
 		state.absorbHookSessionForCleanup(threadID)
-		if res.ProviderQuota {
-			code := res.FailureCode
-			if code != "authentication_failed" && code != "quota_exhausted" {
-				code = "quota_exhausted"
-			}
-			return &ProviderFailureError{Code: code, Message: res.FailureMessage, Quota: true}
-		}
 		if res.FailureMessage != "" {
 			return fmt.Errorf("codex turn failed (%s): %s", res.FailureCode, res.FailureMessage)
 		}

@@ -210,6 +210,15 @@ each later wake. The launcher stops a turn that runs longer. The default is
 300 seconds and the maximum is 7200. Five minutes is short for a lead or
 builder doing real work, so the example sets one hour.
 
+After initialization, the Codex campaign driver accepts up to 8 MiB per
+WebSocket message, including all its fragments. This budget starts over
+for each message. A short pause partway through a message preserves the
+bytes already read. The turn deadline still applies. The driver requires
+a matching thread ID, turn ID and terminal outcome before finishing
+the turn. For an oversized message the driver stops the role. Check the
+attempt, current ledger and checkout before assigning more work. Ordinary
+Codex inbox wakes retain their existing 1 MiB default.
+
 With `subscription_only` or `no_paid_fallback`, the launcher removes paid API
 keys such as `OPENROUTER_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`
 from the role's environment. `check` refuses a configuration that could reach
