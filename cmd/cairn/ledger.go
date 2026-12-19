@@ -18,8 +18,8 @@ import (
 const custodyHelp = `Open work has a 30-minute custody lease. Only holder changes to status, summary,
 detail or result renew it. A verified managed wake of the same role attempt
 can carry a live grant to the new execution without extending the lease.
-Custody returns when the session stops, you leave, a manual replacement
-succeeds or the lease expires. Check ledger get.
+Custody returns on an explicit session stop or leave, a successful manual
+replacement or lease expiry. A missed heartbeat alone has no effect.
 On VERSION_CONFLICT, read ledger get. If custody.available, have a lead assign
 --owner PRINCIPAL --expected-revision N with ledger set or ticket handoff.
 A returning lead can reclaim its own work in a separate owner-only write.

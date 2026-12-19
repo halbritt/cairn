@@ -378,8 +378,9 @@ Open work has a 30-minute custody lease. Only holder changes to status,
 summary, detail or result renew it. Heartbeats do not. A managed wake of
 the same role attempt can carry a live grant to the new execution of the
 same native session. This preserves the owner, revision and deadline.
-Custody returns when the registered session stops, you leave, a manual
-replacement succeeds or the lease expires. The owner stays the same.
+Custody returns on an explicit session stop or leave, a successful manual
+replacement or lease expiry. A missed heartbeat alone has no effect.
+The owner stays the same.
 After a wake, check `custody` in `cairn ledger get` before acting.
 A new execution ID alone cannot tell you who holds the grant.
 On `VERSION_CONFLICT`, read `cairn ledger get`. If `custody.available`,
