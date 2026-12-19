@@ -252,10 +252,12 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 			// ledger expiry. Keep the role match for a managed wake even
 			// when its prior execution has missed a heartbeat.
 			var roleAttempt, campaign, priorExecution string
-			// A bound role can precede lead acceptance. It still fences
-			// interactive resumes, but has no team custody to transfer.
+			// Membership qualifies custody only. Every online managed role
+			// can still fence an unrelated resume before or after enrollment.
 			var online, custodyEligible bool
 			var role CampaignStartRole
+			// Prefer the current campaign over residual enrollment rows.
+			// Residual rows still guard resumes when no live role supersedes them.
 			roleErr := tx.QueryRow(ctx, `SELECT r.bound_attempt_id::text,s.campaign,a.execution_id::text,a.expires_at>clock_timestamp(),
 				r.role,COALESCE(r.harness,''),COALESCE(r.model,''),COALESCE(r.workspace,''),
 				COALESCE(r.expected_binding,''),COALESCE(r.expected_native_session,''),m.member IS NOT NULL
@@ -272,8 +274,9 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 				  AND r.state IN ('bound','enrolled')
 				  AND r.bound_attempt_id IS NOT NULL
 				  AND s.state IN ('awaiting_lead','lead_unavailable','enrolling','partial','ready')
-				  AND (m.member IS NOT NULL OR (c.campaign IS NULL AND r.state='bound' AND s.accepted_by IS NULL))
-				ORDER BY (r.bound_attempt_id::text=$3) DESC,s.start_id,r.role
+				ORDER BY (m.member IS NOT NULL OR
+				          (r.state='bound' AND COALESCE(c.active,s.accepted_by IS NULL))) DESC,
+				         COALESCE(c.active,false) DESC,(r.bound_attempt_id::text=$3) DESC,s.start_id,r.role
 				LIMIT 1`, existing, generation, req.RoleAttemptID).Scan(&roleAttempt, &campaign, &priorExecution, &online, &role.Role, &role.Harness, &role.Model,
 				&role.Workspace, &role.expectedBinding, &role.expectedNativeSession, &custodyEligible)
 			if roleErr != nil && !errors.Is(roleErr, pgx.ErrNoRows) {

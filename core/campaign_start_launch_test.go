@@ -518,6 +518,8 @@ func TestManagedLedgerCustodyAcrossCampaigns(t *testing.T) {
 	}, f.dest); err != nil {
 		t.Fatal(err)
 	}
+	_, err = rotate(oldAttempt)
+	requireCode(t, err, "AGENT_BUSY")
 	departed, err := rotate(currentAttempt)
 	if err != nil || departed.ExecutionID == next.ExecutionID {
 		t.Fatalf("resume after removal: %+v %v", departed, err)
@@ -531,4 +533,160 @@ func TestManagedLedgerCustodyAcrossCampaigns(t *testing.T) {
 		!ledger.Assignments[0].Custody.Available {
 		t.Fatalf("removed member retained custody: %+v %v", ledger.Assignments, err)
 	}
+}
+
+func TestManagedResumeFencesUnenrolledAndDeactivatedRoles(t *testing.T) {
+	for _, gap := range []string{"waiting-for-enrollment", "deactivated-member"} {
+		t.Run(gap, func(t *testing.T) {
+			ctx := context.Background()
+			x := newCampaignStartFixture(t)
+			f := x.f
+			st, err := x.start(t, x.chiefView, gap, x.inv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = x.accept(x.leadView, st.StartID); err != nil {
+				t.Fatal(err)
+			}
+			claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{
+				RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+			}, f.dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			native := nativeAgent{Binding: "managed-resume-fence"}
+			worker := f.register(native)
+			ready, err := x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+				RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+				AttemptID: claim.Launch.AttemptID, AgentID: worker.AgentID, ExecutionID: worker.ExecutionID,
+			}, f.dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireRole(t, ready, "reviewer", CampaignRoleEnrolled)
+
+			if gap == "waiting-for-enrollment" {
+				// Set up the gap after binding but before membership is created.
+				pool := f.operator().pool
+				if _, err = pool.Exec(ctx, `UPDATE cairn.campaign_start_role SET state='bound',enrolled_at=NULL
+					WHERE repo=$1 AND start_id=$2 AND role='reviewer'`, f.repo, st.StartID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = pool.Exec(ctx, `DELETE FROM cairn.agent_team_member
+					WHERE repo=$1 AND campaign=$2 AND member=$3`, f.repo, gap, worker.Inbox); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				inactive := false
+				if _, err = x.leadView.SetTeamMember(ctx, SetTeamMemberRequest{
+					RequestID: uuid.NewString(), Repo: f.repo, Campaign: gap, Member: worker.Inbox, Active: &inactive,
+				}, f.dest); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, resume := range []struct {
+				name, attempt string
+			}{{"unmanaged", ""}, {"wrong-attempt", uuid.NewString()}} {
+				t.Run(resume.name, func(t *testing.T) {
+					req := f.registration(native)
+					req.RoleAttemptID = resume.attempt
+					_, err := f.receiver.RegisterAgent(ctx, req, f.dest)
+					if Code(err) != "AGENT_BUSY" {
+						t.Errorf("unauthorized resume: want AGENT_BUSY, got %v", err)
+					}
+				})
+			}
+			req := f.registration(native)
+			req.RoleAttemptID = claim.Launch.AttemptID
+			rotated, err := f.receiver.RegisterAgent(ctx, req, f.dest)
+			if err != nil || rotated.AgentID != worker.AgentID || rotated.ExecutionID == worker.ExecutionID {
+				t.Fatalf("matching attempt did not rotate the same session: %+v %v", rotated, err)
+			}
+		})
+	}
+}
+
+func TestManagedLeadCustodyAndMetadataMismatch(t *testing.T) {
+	ctx := context.Background()
+	x := newCampaignStartFixture(t)
+	f := x.f
+	const campaign = "managed-lead-custody"
+	x.inv.Targets["lead-a"] = CampaignStartTarget{Mode: "headless", LauncherID: "launcher-1", Workspace: "/work/test"}
+	st, err := x.start(t, x.chiefView, campaign, x.inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "lead",
+	}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := nativeAgent{Binding: "managed-lead-custody"}
+	lead := f.register(native)
+	bound, err := x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "lead",
+		AttemptID: claim.Launch.AttemptID, AgentID: lead.AgentID, ExecutionID: lead.ExecutionID,
+	}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if role := requireRole(t, bound, "lead", CampaignRoleBound); role.Workspace != "/work/test" {
+		t.Fatalf("lead fixture has no expected workspace: %+v", role)
+	}
+	if _, err = x.accept(f.view(sessionRef(lead)), st.StartID); err != nil {
+		t.Fatal(err)
+	}
+	req := SetCampaignLedgerItemRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign,
+		Kind: "assignment", ItemKey: "lead-obligation", Owner: lead.Inbox, Summary: "Coordinate evidence",
+	}
+	if _, err = f.view(sessionRef(lead)).SetCampaignLedgerItem(ctx, req, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	rotate := func(workspace string) AgentInstance {
+		t.Helper()
+		spec := native
+		spec.Workspace = workspace
+		registration := f.registration(spec)
+		registration.RoleAttemptID = claim.Launch.AttemptID
+		session, err := f.receiver.RegisterAgent(ctx, registration, f.dest)
+		if err != nil || session.AgentID != lead.AgentID {
+			t.Fatalf("managed lead registration: %+v %v", session, err)
+		}
+		return session
+	}
+	current := rotate("/work/test")
+	req.RequestID = uuid.NewString()
+	req.Status = "in_progress"
+	req.ExpectedRevision = 1
+	item, err := f.view(sessionRef(current)).SetCampaignLedgerItem(ctx, req, f.dest)
+	if err != nil || item.Revision != 2 || item.Owner != lead.Inbox {
+		t.Fatalf("lead progress before launcher rebind: %+v %v", item, err)
+	}
+
+	second := rotate("/work/test")
+	if second.ExecutionID == current.ExecutionID {
+		t.Fatal("second managed wake did not rotate the lead execution")
+	}
+	req.RequestID = uuid.NewString()
+	req.ExpectedRevision = 2
+	req.Summary = "Coordinate the second evidence batch"
+	item, err = f.view(sessionRef(second)).SetCampaignLedgerItem(ctx, req, f.dest)
+	if err != nil || item.Revision != 3 || item.Owner != lead.Inbox {
+		t.Fatalf("lead progress after second rotation: %+v %v", item, err)
+	}
+
+	mismatched := rotate("/work/wrong")
+	var holder string
+	if err = f.operator().pool.QueryRow(ctx, `SELECT custody_execution::text FROM cairn.campaign_ledger_item
+		WHERE repo=$1 AND campaign=$2 AND kind='assignment' AND item_key=$3`,
+		f.repo, campaign, req.ItemKey).Scan(&holder); err != nil || holder != second.ExecutionID {
+		t.Fatalf("mismatched workspace changed custody: got %s, want %s, err=%v", holder, second.ExecutionID, err)
+	}
+	req.RequestID = uuid.NewString()
+	req.ExpectedRevision = 3
+	req.Summary = "Attempted progress from mismatched workspace"
+	_, err = f.view(sessionRef(mismatched)).SetCampaignLedgerItem(ctx, req, f.dest)
+	requireCode(t, err, "VERSION_CONFLICT")
 }
