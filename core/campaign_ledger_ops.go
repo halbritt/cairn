@@ -240,10 +240,19 @@ type journalPlan struct {
 	saveSource      bool
 	reply           bool
 	destination     EventDestination
+	replyCause      string
 	requestCampaign string
 }
 
-func (p journalPlan) checkRoute(campaign string) error {
+func publicationPlan(pub PublishEventRequest, saveSource bool) journalPlan {
+	plan := journalPlan{saveSource: saveSource, destination: pub.Destination}
+	if pub.Kind == "response" || pub.Kind == "failure" {
+		plan.replyCause = pub.CausationID
+	}
+	return plan
+}
+
+func (s *Store) preflightLedgerRouteTx(ctx context.Context, tx pgx.Tx, repo, campaign string, p journalPlan, dest Destination) error {
 	if p.destination.Type == "agent" {
 		role, ok, err := canonicalRoleAddress(p.destination.Name)
 		if err != nil {
@@ -255,6 +264,23 @@ func (p journalPlan) checkRoute(campaign string) error {
 	}
 	if p.reply && p.requestCampaign != "" && p.requestCampaign != campaign {
 		return failure("INVALID_REQUEST", "request belongs to another campaign. Use the original inbox context to complete and reply")
+	}
+	// A response can explicitly cite a different request. Limit the check
+	// to requests delivered to this principal and visible at this destination.
+	// Publication still checks routing, closures and the current recipients.
+	if p.replyCause != "" && p.destination.Type == "agent" {
+		var conflict bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (
+            SELECT 1 FROM cairn.agent_event e JOIN cairn.agent_delivery d USING(event_id)
+            WHERE e.repo=$1 AND e.event_id=$2 AND d.consumer=$3 AND e.kind='request'
+            AND (e.sensitivity='shareable' OR $4) AND e.campaign IS NOT NULL AND e.campaign<>$5
+        )`, repo, p.replyCause, s.channel.Principal, dest.AllowLocal, campaign).Scan(&conflict)
+		if err != nil {
+			return err
+		}
+		if conflict {
+			return failure("INVALID_REQUEST", "causal request belongs to another campaign. Use the original inbox context to reply")
+		}
 	}
 	return nil
 }
@@ -303,7 +329,7 @@ func (s *Store) reserveOrLoadJournal(ctx context.Context, repo, campaign, opKey,
 		if err = s.preflightLedgerLinkTx(ctx, tx, camp, opName, itemKey, itemKind, itemStatus, defaultOwner); err != nil {
 			return out, camp, err
 		}
-		if err = plan.checkRoute(campaign); err != nil {
+		if err = s.preflightLedgerRouteTx(ctx, tx, repo, campaign, plan, dest); err != nil {
 			return out, camp, err
 		}
 		out.intentSHA256 = intentHash
@@ -557,7 +583,7 @@ func (s *Store) CampaignPublish(ctx context.Context, req CampaignPublishRequest,
 		return AgentEvent{}, err
 	}
 	defOwner := defaultAssignmentOwner(normPub.Destination)
-	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "publish", opSens, intentHash, "", req.ItemKey, req.ItemKind, req.ItemStatus, defOwner, dest, journalPlan{destination: normPub.Destination})
+	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "publish", opSens, intentHash, "", req.ItemKey, req.ItemKind, req.ItemStatus, defOwner, dest, publicationPlan(normPub, false))
 	if err != nil {
 		return AgentEvent{}, err
 	}
@@ -644,7 +670,7 @@ func (s *Store) CampaignSend(ctx context.Context, req CampaignSendRequest, dest 
 		return empty, err
 	}
 	defOwner := defaultAssignmentOwner(normPub.Destination)
-	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "send", opSens, intentHash, "", req.ItemKey, req.ItemKind, req.ItemStatus, defOwner, dest, journalPlan{saveSource: true, destination: normPub.Destination})
+	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "send", opSens, intentHash, "", req.ItemKey, req.ItemKind, req.ItemStatus, defOwner, dest, publicationPlan(normPub, true))
 	if err != nil {
 		return empty, err
 	}
@@ -858,7 +884,14 @@ func (s *Store) CampaignComplete(ctx context.Context, req CampaignCompleteReques
 	if err != nil {
 		return empty, err
 	}
-	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "complete", opSens, intentHash, req.LeaseID, req.ItemKey, "assignment", req.ItemStatus, "", dest, journalPlan{requireLease: true, reply: req.ReplyTo != "", requestCampaign: requestCampaign})
+	plan := journalPlan{requireLease: true}
+	if req.ReplyTo != "" {
+		plan.reply = true
+		plan.destination = EventDestination{Type: "agent", Name: req.ReplyTo}
+		plan.requestCampaign = requestCampaign
+		plan.replyCause = req.CausationID
+	}
+	j, _, err := s.reserveOrLoadJournal(ctx, repo, req.Campaign, req.OpKey, "complete", opSens, intentHash, req.LeaseID, req.ItemKey, "assignment", req.ItemStatus, "", dest, plan)
 	if err != nil {
 		return empty, err
 	}

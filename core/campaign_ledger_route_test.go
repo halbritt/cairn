@@ -138,6 +138,97 @@ func TestCampaignLedgerRoutePreflight(t *testing.T) {
 		}
 	})
 
+	t.Run("cross-campaign-reply-address", func(t *testing.T) {
+		for _, scoped := range []bool{true, false} {
+			producer := team
+			campaign := "team"
+			if !scoped {
+				producer = parent
+				campaign = ""
+			}
+			body := PublishEventRequest{
+				RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Kind: "request", Summary: "Confirm work",
+				Ref:         RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
+				Destination: EventDestination{Type: "agent", Name: lead.Inbox},
+			}
+			if _, err := producer.PublishEvent(ctx, body, f.dest); err != nil {
+				t.Fatal(err)
+			}
+			d := claimNext(t, f, team)
+			if d.Event.Campaign != campaign {
+				t.Fatalf("unexpected campaign %q", d.Event.Campaign)
+			}
+			before := counts(t)
+			_, err := team.CampaignComplete(ctx, CampaignCompleteRequest{
+				Repo: f.repo, Campaign: "team", OpKey: "address-" + campaign + "case", DeliveryID: d.DeliveryID, LeaseID: d.LeaseID,
+				Body: "Confirmed", Shareable: true, ReplyTo: "role/parent/root", Summary: "Confirmed",
+			}, f.dest)
+			requireCode(t, err, "INVALID_REQUEST")
+			if got := counts(t); got != before {
+				t.Errorf("different reply campaign left effects: %v -> %v", before, got)
+			}
+			if _, err := team.CompleteEvent(ctx, CompleteEventRequest{RequestID: uuid.NewString(), DeliveryID: d.DeliveryID, LeaseID: d.LeaseID, Disposition: "ignored", Code: "unsupported_kind"}, f.dest); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	t.Run("explicit-cause", func(t *testing.T) {
+		first, err := parent.CampaignSend(ctx, CampaignSendRequest{
+			Repo: f.repo, Campaign: "parent", OpKey: "foreign", Shareable: true, Body: "Check receipt",
+			Publication: PublishEventRequest{Kind: "request", Destination: EventDestination{Type: "agent", Name: lead.Inbox}, Summary: "Check receipt"},
+		}, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := claimNext(t, f, team)
+		if request.Event.EventID != first.Event.EventID {
+			t.Fatal("wrong request")
+		}
+		if _, err := team.CompleteEvent(ctx, CompleteEventRequest{
+			RequestID: uuid.NewString(), DeliveryID: request.DeliveryID, LeaseID: request.LeaseID, Disposition: "handled",
+			Draft: &Draft{Kind: "note", Body: "Checked", ClaimType: "self", Sensitivity: "shareable", Scope: Scope{Repo: f.repo, TaskID: "*", RunID: "*"}},
+		}, f.dest); err != nil {
+			t.Fatal(err)
+		}
+		other, err := parent.PublishEvent(ctx, PublishEventRequest{
+			RequestID: uuid.NewString(), Repo: f.repo, Kind: "request", Summary: "Independent personal request",
+			Ref:         RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
+			Destination: EventDestination{Type: "agent", Name: lead.Inbox},
+		}, f.dest)
+		if err != nil || other.Campaign != "" {
+			t.Fatalf("personal request: %v", err)
+		}
+		d := claimNext(t, f, team)
+		if d.Event.EventID != other.EventID {
+			t.Fatal("wrong request")
+		}
+		before := counts(t)
+		publication := PublishEventRequest{Kind: "response", Destination: EventDestination{Type: "agent", Name: chief.Inbox},
+			CausationID: first.Event.EventID, CorrelationID: first.Event.CorrelationID, Summary: "Checked"}
+		_, err = team.CampaignSend(ctx, CampaignSendRequest{Repo: f.repo, Campaign: "team", OpKey: "bad-response", Shareable: true, Body: "Checked", Publication: publication}, f.dest)
+		requireCode(t, err, "INVALID_REQUEST")
+		if got := counts(t); got != before {
+			t.Errorf("causal response left effects: %v -> %v", before, got)
+		}
+		publication.Ref = RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version}
+		_, err = team.CampaignPublish(ctx, CampaignPublishRequest{Repo: f.repo, Campaign: "team", OpKey: "bad-publication", Publication: publication}, f.dest)
+		requireCode(t, err, "INVALID_REQUEST")
+		if got := counts(t); got != before {
+			t.Errorf("causal publication left effects: %v -> %v", before, got)
+		}
+		_, err = team.CampaignComplete(ctx, CampaignCompleteRequest{
+			Repo: f.repo, Campaign: "team", OpKey: "foreign-cause", DeliveryID: d.DeliveryID, LeaseID: d.LeaseID,
+			CausationID: first.Event.EventID, CorrelationID: first.Event.CorrelationID, ReplyTo: chief.Inbox, Body: "Checked", Shareable: true, Summary: "Checked",
+		}, f.dest)
+		requireCode(t, err, "INVALID_REQUEST")
+		if got := counts(t); got != before {
+			t.Errorf("explicit reply cause left effects: %v -> %v", before, got)
+		}
+		if _, err := team.CompleteEvent(ctx, CompleteEventRequest{RequestID: uuid.NewString(), DeliveryID: d.DeliveryID, LeaseID: d.LeaseID, Disposition: "ignored", Code: "unsupported_kind"}, f.dest); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("same-campaign", func(t *testing.T) {
 		member := f.register(nativeAgent{Binding: "parent-member"})
 		worker := f.view(sessionRef(member))
@@ -159,6 +250,5 @@ func TestCampaignLedgerRoutePreflight(t *testing.T) {
 		notice.Publication.Destination.Name = "role/team/root"
 		_, err = worker.CampaignSend(ctx, notice, f.dest)
 		requireCode(t, err, "IDEMPOTENCY_CONFLICT")
-
 	})
 }

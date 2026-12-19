@@ -379,7 +379,10 @@ Deliverables view.
 - When a request names a different campaign, use the completion and reply
   commands from its original inbox context. On a new operation,
   `ledger complete --reply-to` rejects the mismatch before consuming the
-  delivery. The existing lease still expires at its original deadline.
+  delivery. The same check covers a reply addressed to a role in a
+  different campaign. When you explicitly cite a request delivered to
+  you as the cause of a direct response or failure, use that request's
+  campaign. The existing lease still expires at its original deadline.
   Check any earlier attempt in the ledger and the event status first.
   An existing `completed_reply_pending` entry may already have a delivered
   response. Do not publish a duplicate.
