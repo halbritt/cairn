@@ -474,6 +474,7 @@ func TestSupervisorReconcileClaimAndHealthAlert(t *testing.T) {
 }
 
 func TestCommandDriverBindWakeAndQuotaFailure(t *testing.T) {
+	t.Setenv("CAIRN_ROLE_RESUME", "")
 	tmp := t.TempDir()
 	authPath := filepath.Join(tmp, "auth.json")
 	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"oauth"}}`), 0o600); err != nil {
@@ -1014,6 +1015,14 @@ func TestCodexCampaignRetryNoticeDoesNotMarkProviderUnavailable(t *testing.T) {
 	}
 }
 
+func TestCodexCampaignProviderStopWithGenericTerminalFailure(t *testing.T) {
+	runCodexFirstTurn(t, "provider-stop")
+}
+
+func TestCodexCampaignProtocolFailureAfterRetryNotice(t *testing.T) {
+	runCodexFirstTurn(t, "retry-then-oversize")
+}
+
 func runCodexFirstTurn(t *testing.T, mode string) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -1096,7 +1105,13 @@ while True:
     elif m == "turn/start":
         send_frame(conn, {"id": mid, "result": {"turn": {"id": "turn-401"}}})
         mode="` + mode + `"
-        if mode=="oversize":
+        if mode == "provider-stop":
+            send_frame(conn, {"method":"error","params":{"threadId":"thr-401","turnId":"turn-401","willRetry":False,"error":{"message":"HTTP 401 unauthorized private-fixture-data"}}})
+            send_frame(conn, {"method":"turn/failed","params":{"threadId":"thr-401","turnId":"turn-401","message":"turn failed"}})
+            break
+        if mode == "retry-then-oversize":
+            send_frame(conn, {"method":"error","params":{"threadId":"thr-401","turnId":"turn-401","willRetry":True,"error":{"message":"HTTP 429 rate limit"}}})
+        if mode in ("oversize", "retry-then-oversize"):
             conn.sendall(struct.pack("!BBQ",0x81,127,8388609))
             break
         if mode=="large-auth":
@@ -1182,17 +1197,26 @@ while True:
 	if mode == "quota-disconnect" {
 		want = "quota_exhausted"
 	}
-	if mode == "oversize" {
+	if mode == "oversize" || mode == "retry-then-oversize" {
 		want = "role_run_failed"
 	}
 	if len(api.fails) != 1 || api.fails[0]["code"] != want || strings.Contains(fmt.Sprint(api.fails), "private-fixture-data") {
 		t.Fatalf("expected one %s, got %+v", want, api.fails)
 	}
-	if mode == "oversize" {
+	if mode == "oversize" || mode == "retry-then-oversize" {
 		if !strings.Contains(err.Error(), "8 MiB") {
 			t.Fatalf("wrong cap error: %v", err)
 		}
+		if _, err := os.Stat(filepath.Join(cfg.StateDirectory, "health-alerts", attemptID+".json")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected provider alert for an oversized message: stat error = %v", err)
+		}
 		return
+	}
+	if mode == "provider-stop" {
+		var providerErr *ProviderFailureError
+		if !errors.As(err, &providerErr) || !providerErr.Quota || providerErr.Code != want || providerErr.Message != "Codex subscription unavailable: "+want {
+			t.Fatalf("expected a redacted provider failure, got %v", err)
+		}
 	}
 	data, readErr := os.ReadFile(filepath.Join(cfg.StateDirectory, "health-alerts", attemptID+".json"))
 	var alert HealthAlert

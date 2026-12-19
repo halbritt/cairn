@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -178,7 +180,7 @@ type codexTurnDetails struct {
 // optional nested turn must not prevent those notices from being decoded.
 func (t *codexTurnDetails) UnmarshalJSON(data []byte) error {
 	*t = codexTurnDetails{}
-	if data[0] != '{' {
+	if len(data) == 0 || data[0] != '{' {
 		return nil
 	}
 	type fields codexTurnDetails
@@ -250,7 +252,10 @@ func (a *CodexAppConn) WaitTurn(ctx context.Context, threadID, turnID string, ti
 			if errors.Is(err, context.DeadlineExceeded) {
 				return out, errors.New("timed out waiting for codex turn completion")
 			}
-			return transportProblem, err
+			if isCodexTransportError(err) {
+				return transportProblem, err
+			}
+			return out, err
 		}
 		var msg codexTurnNotice
 		if json.Unmarshal(raw, &msg) != nil {
@@ -308,13 +313,22 @@ func (a *CodexAppConn) WaitTurn(ctx context.Context, threadID, turnID string, ti
 		if out.TerminalClass == "failed" {
 			out.observeProblem(p.codexProblem)
 			out.observeProblem(p.Turn.codexProblem)
-			if out.FailureCode == "" && out.FailureMessage == "" {
+			if (turnProblem.ProviderQuota && !out.ProviderQuota) ||
+				(out.FailureCode == "" && out.FailureMessage == "") {
 				turnProblem.TerminalClass = "failed"
 				return turnProblem, nil
 			}
 		}
 		return out, nil
 	}
+}
+
+// Only socket failures and disconnects can carry provider evidence from a
+// notice. Frame and message validation errors are raised by this client.
+func isCodexTransportError(err error) bool {
+	var socketErr *net.OpError
+	return errors.As(err, &socketErr) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrClosedPipe)
 }
 
 func (a *CodexAppConn) call(ctx context.Context, method string, params map[string]any) (map[string]any, error) {

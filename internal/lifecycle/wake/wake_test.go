@@ -996,11 +996,13 @@ func (f *herdrFixture) run(ctx context.Context, argv, env []string) ([]byte, []b
 	return wakeJSON(f.t, map[string]any{"result": result}), nil, 0, nil
 }
 
+const herdrTestChildArg = "--herdr-test-child"
+
 func TestHerdrTerminalWake(t *testing.T) {
 	// A subprocess fixture for the default runner. It never runs a real Herdr
 	// executable or harness. All process termination remains owned by the runner.
-	if mode := os.Getenv("CAIRN_HERDR_TEST_MODE"); mode != "" {
-		switch mode {
+	if slices.Contains(os.Args[1:], herdrTestChildArg) {
+		switch os.Getenv("CAIRN_HERDR_TEST_MODE") {
 		case "valid":
 			fmt.Fprint(os.Stdout, `{"result":{"agents":[]}}`)
 			_, _ = os.Stderr.Write([]byte{0xff})
@@ -1361,7 +1363,7 @@ func TestHerdrTerminalWake(t *testing.T) {
 	t.Run("bounded_owned_command_runner", func(t *testing.T) {
 		directory := t.TempDir()
 		shim := filepath.Join(directory, "private-herdr")
-		if err := os.WriteFile(shim, []byte("#!/bin/sh\nexec \"$CAIRN_HERDR_TEST_BINARY\" '-test.run=^TestHerdrTerminalWake$'\n"), 0700); err != nil {
+		if err := os.WriteFile(shim, []byte("#!/bin/sh\nexec \"$CAIRN_HERDR_TEST_BINARY\" '-test.run=^TestHerdrTerminalWake$' -- "+herdrTestChildArg+"\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
 		base := append(os.Environ(), "CAIRN_HERDR_TEST_BINARY="+os.Args[0], "GORACE=atexit_sleep_ms=0")
@@ -1428,9 +1430,11 @@ func TestHerdrTerminalWake(t *testing.T) {
 	})
 }
 
+const wakeTestChildArg = "--wake-test-child"
+
 func TestWakeWordingAndRecognizers(t *testing.T) {
-	if socketPath := os.Getenv("CAIRN_WAKE_TEST_CHILD_SOCK"); socketPath != "" {
-		runWakeTestChildServer(t, socketPath)
+	if slices.Contains(os.Args[1:], wakeTestChildArg) {
+		runWakeTestChildServer(t, os.Getenv("CAIRN_WAKE_TEST_CHILD_SOCK"))
 		return
 	}
 
@@ -2256,7 +2260,7 @@ func runWakeTestChildServer(t *testing.T, sockPath string) {
 func startWakeTestChildServer(t *testing.T) (string, ProcessRef) {
 	t.Helper()
 	sockPath := filepath.Join(t.TempDir(), "child.sock")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestWakeWordingAndRecognizers$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWakeWordingAndRecognizers$", "--", wakeTestChildArg)
 	cmd.Env = append(os.Environ(), "CAIRN_WAKE_TEST_CHILD_SOCK="+sockPath)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

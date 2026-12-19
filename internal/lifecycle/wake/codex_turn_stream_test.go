@@ -228,6 +228,45 @@ func TestCodexCampaignRetryNoticeThenOutcome(t *testing.T) {
 	})
 }
 
+func TestCodexCampaignProviderStopWithGenericTerminalFailure(t *testing.T) {
+	const notice = `{"method":"error","params":{"threadId":"thread","turnId":"wanted","willRetry":false,"error":{"message":"HTTP 401 unauthorized"}}}`
+	for _, tc := range []struct {
+		name, terminal string
+	}{
+		{"turn_failed", `{"method":"turn/failed","params":{"threadId":"thread","turnId":"wanted","code":"worker_error","message":"turn failed"}}`},
+		{"completed_with_failed_status", `{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"wanted","status":"failed","error":{"message":"turn failed"}}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := campaignSocketFixture(bytes.NewReader(codexWire(t, notice, tc.terminal)))
+			got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+			if err != nil || got.TerminalClass != "failed" || !got.ProviderQuota || got.FailureCode != "authentication_failed" || got.FailureMessage != "HTTP 401 unauthorized" {
+				t.Fatalf("generic terminal hid the provider stop: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCodexCampaignProtocolFailureAfterRetryNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wire []byte
+		want string
+	}{
+		{"oversize", binary.BigEndian.AppendUint64([]byte{0x81, 127}, 8<<20+1), "native campaign message exceeded 8 MiB byte limit"},
+		{"invalid_control_frame", []byte{0x09, 0}, "invalid native campaign control frame"},
+		{"unsupported_opcode", []byte{0x83, 0}, "unsupported websocket opcode 3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := append(codexWire(t, codexRetryNotice), tc.wire...)
+			app := campaignSocketFixture(bytes.NewReader(wire))
+			got, err := app.WaitTurn(t.Context(), "thread", "wanted", time.Second)
+			if err == nil || err.Error() != tc.want || got.TerminalClass != "" || got.ProviderQuota || got.FailureCode != "" || got.FailureMessage != "" {
+				t.Fatalf("local protocol error acquired provider evidence: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestCodexCampaignTerminalWithMalformedDetails(t *testing.T) {
 	t.Run("string error", func(t *testing.T) {
 		text := `{"method":"turn/failed","params":{"threadId":"thread","turn":{"id":"wanted"},"error":"HTTP 401 unauthorized"}}`
