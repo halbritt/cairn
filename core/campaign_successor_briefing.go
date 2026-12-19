@@ -56,6 +56,7 @@ type CampaignBriefingItem struct {
 	Kind               string                   `json:"kind"`
 	Summary            string                   `json:"summary,omitempty"`
 	Owner              string                   `json:"owner,omitempty"`
+	OwnerHasCustody    *bool                    `json:"owner_has_custody,omitempty"`
 	Status             string                   `json:"status,omitempty"`
 	Revision           int64                    `json:"revision,omitempty"`
 	Source             *RecordVersionRef        `json:"source,omitempty"`
@@ -81,12 +82,13 @@ type CampaignBriefingRequest struct {
 }
 
 type CampaignBriefingDelivery struct {
-	DeliveryID  string            `json:"delivery_id"`
-	State       string            `json:"state"`
-	CompletedAt *time.Time        `json:"completed_at,omitempty"`
-	ReplyID     string            `json:"reply_event_id,omitempty"`
-	ReplyAt     *time.Time        `json:"reply_at,omitempty"`
-	ReplySource *RecordVersionRef `json:"reply_source,omitempty"`
+	DeliveryID       string            `json:"delivery_id"`
+	State            string            `json:"state"`
+	CompletedAt      *time.Time        `json:"completed_at,omitempty"`
+	CompletionResult *RecordVersionRef `json:"completion_result,omitempty"`
+	ReplyID          string            `json:"reply_event_id,omitempty"`
+	ReplyAt          *time.Time        `json:"reply_at,omitempty"`
+	ReplySource      *RecordVersionRef `json:"reply_source,omitempty"`
 }
 
 type briefingRow struct {
@@ -193,6 +195,12 @@ func (s *Store) successorBriefingRows(ctx context.Context, tx pgx.Tx, camp TeamC
 			ID: "ledger/" + it.Kind + "/" + it.ItemKey, Kind: it.Kind, Owner: it.Owner, Status: status,
 			Summary: it.Summary, Revision: it.Revision, Source: it.Source, Result: it.Result,
 			DueAt: it.DueAt, ExpiresAt: it.ExpiresAt, UpdatedAt: updated, ChangedSinceReview: changed,
+		}
+		// Owner and revision survive expiry. Carry the ledger observation
+		// for active assignments without exposing execution or lease details.
+		if it.Kind == "assignment" && it.Custody != nil {
+			held := !it.Custody.Available
+			item.OwnerHasCustody = &held
 		}
 		if item.Result != nil {
 			item.ResultRole = it.ResultRole

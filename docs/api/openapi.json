@@ -2029,6 +2029,16 @@
               "null"
             ]
           },
+          "completion_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core.RecordVersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "delivery_id": {
             "type": "string"
           },
@@ -2104,6 +2114,12 @@
           },
           "owner": {
             "type": "string"
+          },
+          "owner_has_custody": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "request": {
             "anyOf": [

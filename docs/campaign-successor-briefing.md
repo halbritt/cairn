@@ -20,6 +20,31 @@ observations retain the original event and visible delivery IDs across
 transfers. The existing campaign ledger remains the authority for commitments
 and work status.
 
+## Check who can continue an assignment
+
+The owner here is the worker assigned to the item. An assignment can
+keep the same owner and revision after the worker's
+grant expires. On an active assignment, `owner_has_custody` reports whether
+the named owner held the grant when the store read the ledger. This
+check uses the same clock as a ledger read. It can happen just after
+the page’s `as_of` time. Expiry alone does not update the assignment
+timestamp, revision or `changed_since_review` flag.
+
+- **True** means the worker holds the assignment. Inspect progress before
+  deciding whether to intervene. The observation says nothing about
+  process health.
+- **False** means the grant has returned. Check for effects already in
+  progress. Use `cairn ledger get` to check current ownership, custody and
+  revision before any authorized reassignment.
+- **Absent** leaves custody unknown. This includes older servers and items
+  outside the active assignments.
+
+A grant can change during a handoff or between pages. A change to this
+observation invalidates the cursor even if the assignment revision stayed
+the same. The grant concerns the assignment alone. Holds still apply.
+
+## Read the observations
+
 Each item includes its source timestamp and its age in seconds at the page's
 `as_of`. For requests, the timestamp is the latest visible publication,
 delivery settlement or matching reply. The event also carries its own
@@ -47,6 +72,15 @@ lookup starts with its most recent qualifying handoff.
 Grouped replies use the group's recorded accepted response for the delivery.
 `missing_visible_reply` describes this observation window. `task_outcome`
 remains `unknown`, including for a handled request and for a visible reply.
+
+For a handled delivery with no visible reply, `completion_result` links
+the result's record ID and version when readable in this campaign. Compare
+the delivery ID with event status. Read the exact result before using it
+as evidence. Inspect subsequent replies and any publication repair before
+continuing work. A result can exist without a published reply. An
+acknowledgment can have no result. An absent link can also mean the record
+is unavailable. Neither presence nor absence grants permission to retry,
+reissue, lift a hold or accept the work.
 
 The 512–32768 byte budget covers the API response. A partial page includes
 `next_cursor`. Pass it back with the same campaign and current session. An empty

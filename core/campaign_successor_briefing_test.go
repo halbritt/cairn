@@ -180,6 +180,16 @@ func TestCampaignSuccessorBriefingAfterTwoTransfers(t *testing.T) {
 	}
 	kinds := []string{"hold", "decision", "assignment", "request", "reviewed_brief", "request", "request"}
 	for i, kind := range kinds {
+		if (page.Items[i].OwnerHasCustody != nil) != (kind == "assignment") {
+			t.Fatalf("custody shown on wrong item: %+v", page.Items[i])
+		}
+		if req := page.Items[i].Request; req != nil {
+			for _, d := range req.Deliveries {
+				if d.CompletionResult != nil {
+					t.Fatalf("unexpected result on bare acknowledgment or visible reply: %+v", d)
+				}
+			}
+		}
 		if page.Items[i].Kind != kind || page.Items[i].UpdatedAt.IsZero() || page.Items[i].AgeSeconds < 0 {
 			t.Fatalf("offset %d should be %s with source age: %+v", i, kind, page.Items[i])
 		}
@@ -534,5 +544,213 @@ func TestBriefingMinimumNextPageSurvivesClockChanges(t *testing.T) {
 		if len(continued.Items) != 1 || continued.Items[0].ID != "hold" || continued.Items[0].AgeSeconds != int64(elapsed/time.Second) {
 			t.Fatalf("retry after %v with %d bytes: %+v", elapsed, first.MinimumNextPage, continued)
 		}
+	}
+}
+
+// The assignment revision and owner survive lease expiry. A successor must
+// distinguish a holder from a former holder even with an unchanged work item.
+func TestCampaignSuccessorBriefingAssignmentCustody(t *testing.T) {
+	ctx := context.Background()
+	f := newSwarmFixture(t, "return-custody")
+	worker, workerView := f.member("return-worker")
+	set := func(kind, key, summary string, wantRev int64) {
+		t.Helper()
+		_, err := f.rootView.SetCampaignLedgerItem(ctx, SetCampaignLedgerItemRequest{
+			RequestID: uuid.NewString(), Campaign: f.campaign, Kind: kind, ItemKey: key,
+			Owner: worker.Inbox, Summary: summary, ExpectedRevision: wantRev,
+		}, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("assignment", "work", "Continue work", 0)
+	set("hold", "frozen", "Keep this separate", 0)
+	req := CampaignSuccessorBriefingRequest{Campaign: f.campaign}
+	read := func(want bool, rev int64) {
+		t.Helper()
+		page, err := f.rootView.CampaignSuccessorBriefing(ctx, req, f.dest)
+		if err != nil || !page.Complete || len(page.Items) != 2 || page.Items[0].Kind != "hold" || page.Items[1].Kind != "assignment" {
+			t.Fatalf("expected hold before assignment: %+v %v", page, err)
+		}
+		snap, err := f.rootView.GetCampaignLedger(ctx, GetCampaignLedgerRequest{Campaign: f.campaign}, f.dest)
+		if err != nil || len(snap.Assignments) != 1 {
+			t.Fatalf("ledger: %+v %v", snap, err)
+		}
+		a := snap.Assignments[0]
+		if a.Custody == nil || a.Custody.Available == want || a.Owner != worker.Inbox || a.Revision != rev {
+			t.Fatalf("test setup: %+v", a)
+		}
+		if item := page.Items[1]; item.Owner != a.Owner || item.Revision != a.Revision || item.Status != a.Status {
+			t.Fatalf("assignment changed: %+v", item)
+		}
+		b, err := json.Marshal(page.Items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []struct {
+			Held *bool `json:"owner_has_custody"`
+		}
+		if err = json.Unmarshal(b, &rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows[0].Held != nil || rows[1].Held == nil || *rows[1].Held != want {
+			t.Fatalf("want assignment owner_has_custody=%v only: %s", want, b)
+		}
+		if strings.Contains(string(b), worker.ExecutionID) || strings.Contains(string(b), "lease_until") {
+			t.Fatalf("briefing disclosed a lease or execution: %s", b)
+		}
+	}
+	read(true, 1)
+	if _, err := workerView.CampaignSuccessorBriefing(ctx, req, f.dest); Code(err) != "AUTHORITY_DENIED" {
+		t.Fatalf("worker read: %v", err)
+	}
+	first, err := f.rootView.CampaignSuccessorBriefing(ctx, CampaignSuccessorBriefingRequest{
+		Campaign: f.campaign, Budget: CampaignSuccessorBriefingMinBudget,
+	}, f.dest)
+	if err != nil || first.NextCursor == "" {
+		t.Fatalf("no cursor: %+v %v", first, err)
+	}
+	f.exec(`UPDATE cairn.campaign_ledger_item SET custody_until=clock_timestamp()-interval '1 second'
+		WHERE repo=$1 AND campaign=$2 AND kind='assignment'`, f.repo, f.campaign)
+	read(false, 1)
+	if _, err = f.rootView.CampaignSuccessorBriefing(ctx, CampaignSuccessorBriefingRequest{
+		Campaign: f.campaign, Cursor: first.NextCursor,
+	}, f.dest); Code(err) != "STALE_CURSOR" {
+		t.Fatalf("cursor survived changed custody: %v", err)
+	}
+	set("assignment", "work", "", 1)
+	read(true, 2)
+	if _, err = f.receiver.LeaveAgent(ctx, sessionRef(worker), f.dest); err != nil {
+		t.Fatal(err)
+	}
+	read(false, 2)
+	resumed := f.register(nativeAgent{Binding: "return-worker"})
+	if resumed.Inbox != worker.Inbox || resumed.ExecutionID == worker.ExecutionID {
+		t.Fatal("wanted a new execution")
+	}
+	read(false, 2)
+}
+
+func TestCampaignSuccessorBriefingUnansweredResult(t *testing.T) {
+	ctx := context.Background()
+	for _, change := range []string{"retract", "restrict", "ack"} {
+		t.Run(change, func(t *testing.T) {
+			f := newSwarmFixture(t, "answer")
+			worker, view := f.member("reporter")
+			sent, err := f.rootView.CampaignSend(ctx, CampaignSendRequest{
+				Campaign: f.campaign, OpKey: "verify", Body: "Check one result", Shareable: true,
+				Publication: PublishEventRequest{
+					Kind: "request", Destination: EventDestination{Type: "agent", Name: worker.Inbox},
+					Summary: "Review a single assignment", CorrelationID: uuid.NewString(),
+				},
+			}, f.dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := view.NextEvent(ctx, NextEventRequest{LeaseSeconds: 60}, f.dest)
+			if err != nil || n.Delivery == nil || n.Delivery.Event.EventID != sent.Event.EventID {
+				t.Fatalf("delivery: %+v %v", n, err)
+			}
+			req := CampaignSuccessorBriefingRequest{Campaign: f.campaign}
+			read := func(state string, want *RecordVersionRef) {
+				t.Helper()
+				page, err := f.rootView.CampaignSuccessorBriefing(ctx, req, f.dest)
+				if err != nil || !page.Complete || len(page.Items) != 1 || page.Items[0].EventID != sent.Event.EventID {
+					t.Fatalf("request: %+v %v", page, err)
+				}
+				r := page.Items[0].Request
+				if r == nil || !r.MissingVisibleReply || r.TaskOutcome != "unknown" || len(r.Deliveries) != 1 || r.DeliveriesMore {
+					t.Fatalf("proof did not leave outcome unknown: %+v", r)
+				}
+				d := r.Deliveries[0]
+				if d.State != state || d.DeliveryID != n.Delivery.DeliveryID || d.ReplyID != "" || d.ReplySource != nil {
+					t.Fatalf("completion confused with a reply: %+v", d)
+				}
+				b, err := json.Marshal(page)
+				if err != nil || strings.Contains(string(b), "withheld body") || strings.Contains(string(b), n.Delivery.LeaseID) {
+					t.Fatalf("private content in briefing: %s %v", b, err)
+				}
+				w, err := json.Marshal(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var wire struct {
+					Result *RecordVersionRef `json:"completion_result"`
+				}
+				if err = json.Unmarshal(w, &wire); err != nil {
+					t.Fatal(err)
+				}
+				if (wire.Result == nil) != (want == nil) || (want != nil && *wire.Result != *want) {
+					t.Fatalf("completion_result want %+v, got %s", want, w)
+				}
+			}
+			read("leased", nil)
+			var draft *Draft
+			if change != "ack" {
+				draft = &Draft{Body: "withheld body", Kind: "note", ClaimType: "self", Sensitivity: "shareable", Scope: Scope{Repo: f.repo, TaskID: "*", RunID: "*"}}
+			}
+			done, err := view.CompleteEvent(ctx, CompleteEventRequest{
+				RequestID: uuid.NewString(), DeliveryID: n.Delivery.DeliveryID, LeaseID: n.Delivery.LeaseID, Disposition: "handled", Draft: draft,
+			}, f.dest)
+			if err != nil || (done.Result != nil) != (draft != nil) {
+				t.Fatalf("complete: %+v %v", done, err)
+			}
+			read("handled", done.Result)
+			if done.Result == nil {
+				return
+			}
+			req.Budget = CampaignSuccessorBriefingMinBudget
+			first, err := f.rootView.CampaignSuccessorBriefing(ctx, req, f.dest)
+			if err != nil || first.NextCursor == "" {
+				t.Fatalf("cursor: %+v %v", first, err)
+			}
+			switch change {
+			case "retract":
+				f.exec(`UPDATE cairn.memory_record SET lifecycle='retracted' WHERE record_id=$1`, done.Result.RecordID)
+			case "restrict":
+				f.exec(`UPDATE cairn.memory_record SET sensitivity='local' WHERE record_id=$1`, done.Result.RecordID)
+			}
+			req.Budget = 0
+			req.Cursor = first.NextCursor
+			if _, err = f.rootView.CampaignSuccessorBriefing(ctx, req, f.dest); Code(err) != "STALE_CURSOR" {
+				t.Fatalf("cursor survived removal: %v", err)
+			}
+			req.Cursor = ""
+			read("handled", nil)
+		})
+	}
+}
+
+func TestBriefingMinimumNextPageCompletionWindow(t *testing.T) {
+	at := time.Date(2026, 12, 19, 1, 2, 3, 0, time.UTC)
+	req := &CampaignBriefingRequest{TaskOutcome: "unknown", MissingVisibleReply: true, DeliveriesMore: true}
+	for range briefingDeliveryWindow {
+		req.Deliveries = append(req.Deliveries, CampaignBriefingDelivery{
+			DeliveryID: uuid.NewString(), State: "handled", CompletedAt: &at,
+			CompletionResult: &RecordVersionRef{RecordID: uuid.NewString(), Version: 1},
+		})
+	}
+	rows := []briefingRow{{item: CampaignBriefingItem{
+		ID: "request/" + uuid.NewString(), Kind: "request", Summary: strings.Repeat("b", 280), Request: req, UpdatedAt: at,
+	}}}
+	read := func(cursor string, budget int) CampaignSuccessorBriefing {
+		t.Helper()
+		page, err := pageCampaignBriefing(CampaignSuccessorBriefing{AsOf: at}, rows, "repo", AgentSessionRef{}, Destination{}, cursor, budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	first := read("", CampaignSuccessorBriefingMinBudget)
+	if first.NextCursor == "" || len(first.Items) != 0 || first.MinimumNextPage <= CampaignSuccessorBriefingMinBudget || first.MinimumNextPage > CampaignSuccessorBriefingMaxBudget {
+		t.Fatalf("retry size for a full completion window: %+v", first)
+	}
+	continued := read(first.NextCursor, first.MinimumNextPage)
+	if !continued.Complete || len(continued.Items) != 1 || !continued.Items[0].Request.DeliveriesMore {
+		t.Fatalf("expected one bounded row with continuation warning: %+v", continued)
+	}
+	b, err := json.Marshal(continued)
+	if err != nil || len(b)+briefingEnvelopeReserve > first.MinimumNextPage {
+		t.Fatalf("retry exceeded %d: %v", first.MinimumNextPage, err)
 	}
 }

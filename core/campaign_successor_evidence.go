@@ -175,15 +175,30 @@ func (s *Store) briefingRequestItem(ctx context.Context, tx pgx.Tx, event AgentE
 	if err != nil {
 		return item, err
 	}
-	rows, err := tx.Query(ctx, `SELECT delivery_id::text,consumer,state,completed_at
-		FROM cairn.agent_delivery WHERE event_id=$1 AND ($2 OR consumer=ANY($3))
-		ORDER BY delivery_id LIMIT $4`, event.EventID, publisher, audience, briefingDeliveryWindow+1)
+	// A completion and a reply have independent visibility. Keep the same
+	// version, lifecycle and destination checks as checkLedgerRefSensitivityTx
+	// in the existing bounded delivery read. Never hide the delivery itself.
+	rows, err := tx.Query(ctx, `SELECT d.delivery_id::text,d.consumer,d.state,d.completed_at,
+			v.record_id::text,v.version
+		FROM cairn.agent_delivery d
+		LEFT JOIN cairn.memory_record m ON m.record_id=d.result_id AND d.state='handled'
+			AND m.lifecycle='active' AND (m.sensitivity='shareable' OR $5)
+		LEFT JOIN cairn.record_version v ON v.record_id=m.record_id AND v.version=d.result_version
+			AND v.repo=$6 AND v.payload_deleted_by IS NULL
+		WHERE d.event_id=$1 AND ($2 OR d.consumer=ANY($3))
+		ORDER BY d.delivery_id LIMIT $4`, event.EventID, publisher, audience, briefingDeliveryWindow+1,
+		dest.AllowLocal && camp.Sensitivity == "local", camp.Repo)
 	if err != nil {
 		return item, err
 	}
 	deliveries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (briefingDeliveryObservation, error) {
 		var d briefingDeliveryObservation
-		err := row.Scan(&d.DeliveryID, &d.consumer, &d.State, &d.CompletedAt)
+		var resultID *string
+		var version *int
+		err := row.Scan(&d.DeliveryID, &d.consumer, &d.State, &d.CompletedAt, &resultID, &version)
+		if resultID != nil && version != nil {
+			d.CompletionResult = &RecordVersionRef{RecordID: *resultID, Version: *version}
+		}
 		return d, err
 	})
 	if err != nil {
@@ -202,6 +217,9 @@ func (s *Store) briefingRequestItem(ctx context.Context, tx pgx.Tx, event AgentE
 	for _, d := range deliveries[:min(len(deliveries), briefingDeliveryWindow)] {
 		if err = s.briefingVisibleReply(ctx, tx, event, &d, recipient, intermediate, camp, dest); err != nil {
 			return item, err
+		}
+		if d.ReplyID != "" {
+			d.CompletionResult = nil
 		}
 		for _, stamp := range []*time.Time{d.CompletedAt, d.ReplyAt} {
 			if stamp != nil && stamp.After(item.UpdatedAt) {
