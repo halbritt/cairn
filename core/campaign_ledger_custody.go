@@ -40,7 +40,8 @@ func transferManagedLedgerCustodyTx(ctx context.Context, tx pgx.Tx, repo, campai
 		WHERE i.repo=$1 AND i.campaign=$2 AND i.owner=$3
 		  AND i.custody_execution=$4::uuid AND i.custody_until>clock_timestamp()
 		  AND EXISTS (SELECT 1 FROM cairn.agent_team_member m
-		              WHERE m.repo=i.repo AND m.campaign=i.campaign AND m.member=i.owner AND m.active)`,
+		              JOIN cairn.agent_team_campaign c USING (repo,campaign)
+		              WHERE m.repo=i.repo AND m.campaign=i.campaign AND m.member=i.owner AND m.active AND c.active)`,
 		repo, campaign, owner, oldExecution, newExecution)
 	return err
 }

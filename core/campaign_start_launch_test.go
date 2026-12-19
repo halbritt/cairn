@@ -413,3 +413,122 @@ func TestCampaignStartBindRestartRebindAndWorkspaceCheck(t *testing.T) {
 		t.Fatalf("completed start rebind: %v", err)
 	}
 }
+
+func TestManagedLedgerCustodyAcrossCampaigns(t *testing.T) {
+	ctx := context.Background()
+	x := newCampaignStartFixture(t)
+	f := x.f
+	op := f.operator()
+	native := nativeAgent{Binding: "managed-custody-native"}
+	reviewer := f.register(native)
+	start := func(campaign string) string {
+		t.Helper()
+		st, err := x.start(t, x.chiefView, campaign, x.inv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = x.accept(x.leadView, st.StartID); err != nil {
+			t.Fatal(err)
+		}
+		claim, err := x.launcherView.ClaimCampaignStartLaunch(ctx, ClaimCampaignStartLaunchRequest{
+			RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+			ExpectedBinding: native.Binding, ExpectedNativeSession: reviewer.NativeSessionID,
+		}, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound, err := x.launcherView.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+			RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "reviewer",
+			AttemptID: claim.Launch.AttemptID, AgentID: reviewer.AgentID, ExecutionID: reviewer.ExecutionID,
+		}, f.dest)
+		if err != nil || bound.State != CampaignStartReady {
+			t.Fatalf("bind %s: state=%s err=%v", campaign, bound.State, err)
+		}
+		return claim.Launch.AttemptID
+	}
+	grant := func(campaign string) SetCampaignLedgerItemRequest {
+		t.Helper()
+		req := SetCampaignLedgerItemRequest{
+			RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign,
+			Kind: "assignment", ItemKey: "review", Owner: reviewer.Inbox, Summary: "Review evidence",
+		}
+		if _, err := x.leadView.SetCampaignLedgerItem(ctx, req, f.dest); err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	checkExecution := func(campaign, want string) {
+		t.Helper()
+		var got string
+		err := op.pool.QueryRow(ctx, `SELECT custody_execution::text FROM cairn.campaign_ledger_item
+			WHERE repo=$1 AND campaign=$2 AND kind='assignment' AND item_key='review'`,
+			f.repo, campaign).Scan(&got)
+		if err != nil || got != want {
+			t.Fatalf("%s custody execution: got %s, want %s, err=%v", campaign, got, want, err)
+		}
+	}
+	rotate := func(attempt string) (AgentInstance, error) {
+		t.Helper()
+		req := f.registration(native)
+		req.RoleAttemptID = attempt
+		return f.receiver.RegisterAgent(ctx, req, f.dest)
+	}
+
+	const oldCampaign, currentCampaign = "managed-custody-old", "managed-custody-current"
+	oldAttempt := start(oldCampaign)
+	grant(oldCampaign)
+	// Keep the enrolled start row and its unexpired grant behind an inactive
+	// team, reproducing the stale role match without editing its execution.
+	if _, err := op.pool.Exec(ctx, `UPDATE cairn.agent_team_campaign SET active=false
+		WHERE repo=$1 AND campaign=$2`, f.repo, oldCampaign); err != nil {
+		t.Fatal(err)
+	}
+	firstExecution := reviewer.ExecutionID
+	closedResume, err := rotate(oldAttempt)
+	if err != nil || closedResume.AgentID != reviewer.AgentID || closedResume.ExecutionID == firstExecution {
+		t.Fatalf("resume after campaign closure: %+v %v", closedResume, err)
+	}
+	checkExecution(oldCampaign, firstExecution)
+	reviewer = closedResume
+	currentAttempt := start(currentCampaign)
+	progress := grant(currentCampaign)
+
+	_, err = rotate(oldAttempt)
+	requireCode(t, err, "AGENT_BUSY")
+	next, err := rotate(currentAttempt)
+	if err != nil || next.AgentID != reviewer.AgentID || next.ExecutionID == reviewer.ExecutionID {
+		t.Fatalf("current managed attempt failed to rotate: %+v %v", next, err)
+	}
+	checkExecution(oldCampaign, firstExecution)
+	checkExecution(currentCampaign, next.ExecutionID)
+
+	// The worker actually writes progress in this turn. The launcher has
+	// not rebound the start role yet, so custody cannot depend on that step.
+	progress.RequestID = uuid.NewString()
+	progress.ExpectedRevision = 1
+	progress.Status = "in_progress"
+	written, err := f.view(sessionRef(next)).SetCampaignLedgerItem(ctx, progress, f.dest)
+	if err != nil || written.Revision != 2 || written.Status != "in_progress" {
+		t.Fatalf("pre-rebind progress: %+v %v", written, err)
+	}
+	active := false
+	if _, err = x.leadView.SetTeamMember(ctx, SetTeamMemberRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: currentCampaign,
+		Member: reviewer.Inbox, Active: &active,
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	departed, err := rotate(currentAttempt)
+	if err != nil || departed.ExecutionID == next.ExecutionID {
+		t.Fatalf("resume after removal: %+v %v", departed, err)
+	}
+	checkExecution(currentCampaign, next.ExecutionID)
+	checkExecution(oldCampaign, firstExecution)
+	ledger, err := x.leadView.GetCampaignLedger(ctx, GetCampaignLedgerRequest{
+		Repo: f.repo, Campaign: currentCampaign,
+	}, f.dest)
+	if err != nil || len(ledger.Assignments) != 1 || ledger.Assignments[0].Custody == nil ||
+		!ledger.Assignments[0].Custody.Available {
+		t.Fatalf("removed member retained custody: %+v %v", ledger.Assignments, err)
+	}
+}

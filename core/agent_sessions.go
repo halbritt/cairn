@@ -252,14 +252,19 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 			// ledger expiry. Keep the role match for a managed wake even
 			// when its prior execution has missed a heartbeat.
 			var roleAttempt, campaign, priorExecution string
-			var online bool
+			// A bound role can precede lead acceptance. It still fences
+			// interactive resumes, but has no team custody to transfer.
+			var online, custodyEligible bool
 			var role CampaignStartRole
 			roleErr := tx.QueryRow(ctx, `SELECT r.bound_attempt_id::text,s.campaign,a.execution_id::text,a.expires_at>clock_timestamp(),
 				r.role,COALESCE(r.harness,''),COALESCE(r.model,''),COALESCE(r.workspace,''),
-				COALESCE(r.expected_binding,''),COALESCE(r.expected_native_session,'')
+				COALESCE(r.expected_binding,''),COALESCE(r.expected_native_session,''),m.member IS NOT NULL
 				FROM cairn.agent_session a
 				JOIN cairn.campaign_start_role r ON r.repo=a.repo AND r.principal='agent/'||a.agent_id::text
 				JOIN cairn.campaign_start s ON s.repo=r.repo AND s.start_id=r.start_id
+				LEFT JOIN cairn.agent_team_campaign c ON c.repo=s.repo AND c.campaign=s.campaign
+				LEFT JOIN cairn.agent_team_member m ON m.repo=c.repo AND m.campaign=c.campaign
+				  AND c.active AND m.member=r.principal AND m.active
 				WHERE a.agent_id=$1
 				  AND NOT a.stopped
 				  AND a.database_generation=$2
@@ -267,8 +272,10 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 				  AND r.state IN ('bound','enrolled')
 				  AND r.bound_attempt_id IS NOT NULL
 				  AND s.state IN ('awaiting_lead','lead_unavailable','enrolling','partial','ready')
-				LIMIT 1`, existing, generation).Scan(&roleAttempt, &campaign, &priorExecution, &online, &role.Role, &role.Harness, &role.Model,
-				&role.Workspace, &role.expectedBinding, &role.expectedNativeSession)
+				  AND (m.member IS NOT NULL OR (c.campaign IS NULL AND r.state='bound' AND s.accepted_by IS NULL))
+				ORDER BY (r.bound_attempt_id::text=$3) DESC,s.start_id,r.role
+				LIMIT 1`, existing, generation, req.RoleAttemptID).Scan(&roleAttempt, &campaign, &priorExecution, &online, &role.Role, &role.Harness, &role.Model,
+				&role.Workspace, &role.expectedBinding, &role.expectedNativeSession, &custodyEligible)
 			if roleErr != nil && !errors.Is(roleErr, pgx.ErrNoRows) {
 				return AgentInstance{}, roleErr
 			}
@@ -276,7 +283,7 @@ func (s *Store) RegisterAgent(ctx context.Context, req RegisterAgentRequest, des
 				return AgentInstance{}, failure("AGENT_BUSY", "session is held by active headless campaign role attempt")
 			}
 			instance, err = scanAgentSession(tx.QueryRow(ctx, `UPDATE cairn.agent_session SET execution_id=$2,database_generation=$3,metadata=$4,visibility=$5,context_revision=context_revision+1,last_seen=clock_timestamp(),expires_at=clock_timestamp()+interval '90 seconds',stopped=false WHERE agent_id=$1 RETURNING `+agentSessionColumns, existing, uuid.NewString(), generation, req.Metadata, dest.Name))
-			if err == nil && roleAttempt != "" && roleAttempt == req.RoleAttemptID &&
+			if err == nil && custodyEligible && roleAttempt == req.RoleAttemptID &&
 				(role.expectedBinding == "" || role.expectedBinding == req.Binding) &&
 				(role.expectedNativeSession == "" || role.expectedNativeSession == req.NativeSessionID) {
 				decision := campaignStartSession{
