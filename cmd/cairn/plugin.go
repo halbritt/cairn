@@ -20,12 +20,14 @@ const pluginHelp = `Usage:
   cairn plugin status
   cairn plugin switch HARNESS [--home DIR]
   cairn plugin undo HARNESS [--home DIR]
+  cairn plugin refresh-skill HARNESS [--home DIR]
   cairn plugin upgrade [--summary]
 
 HARNESS is claude, codex, muse, agy, opencode, or hermes. Install uses a hosted profile or the existing
 Cairn connection. For Codex, review the installed hooks yourself in /hooks.
 Switch keeps the old route until the installed hooks are ready. Undo restores
 the previous generation or restores the saved settings and turns the record off.
+Refresh-skill updates embedded skill content for one active installation.
 Upgrade moves every pending or active installation made by this program to its
 current cairn-lifecycle; install.sh runs it after replacing the programs. It
 changes no hooks, approval, settings or package files, and never installs,
@@ -57,7 +59,7 @@ func pluginCommand(ctx context.Context, args []string, assets fs.FS) (_ any, err
 	switch action {
 	case "status", "upgrade":
 		args = args[1:]
-	case "install", "switch", "undo":
+	case "install", "switch", "undo", "refresh-skill":
 		if len(args) == 2 && isHelpFlag(args[1]) {
 			return commandHelp(pluginHelp), nil
 		}
@@ -68,7 +70,7 @@ func pluginCommand(ctx context.Context, args []string, assets fs.FS) (_ any, err
 		f.StringVar(&opts.Home, "home", "", "selected harness account directory")
 		args = args[2:]
 	default:
-		return nil, invalid("plugin requires install, status, switch, undo, or upgrade")
+		return nil, invalid("plugin requires install, status, switch, undo, refresh-skill, or upgrade")
 	}
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -95,6 +97,8 @@ func pluginCommand(ctx context.Context, args []string, assets fs.FS) (_ any, err
 		return svc.Switch(ctx, opts.Target)
 	case "undo":
 		return svc.Undo(ctx, opts.Target)
+	case "refresh-skill":
+		return svc.RefreshSkill(ctx, opts.Target, assets)
 	case "upgrade":
 		return pluginUpgrade(ctx, svc, summary)
 	default:

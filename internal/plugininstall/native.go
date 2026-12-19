@@ -459,7 +459,7 @@ func (item skillSwap) exchange() error {
 
 // Refresh only skill content. Invoking the native installer again could
 // re-enable a plugin the user disabled.
-func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec installation.Record, p publication, h harness, j journal, save func(journal) error) (err error) {
+func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec installation.Record, p publication, h harness, j journal, save func(journal) error, skillOnly bool) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -477,12 +477,30 @@ func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec inst
 	}
 	name := pluginpkg.SkillName
 	next, previous := files[name], rec.Packages[name]
+	roots := h.skillRoots(p)
+	if skillOnly {
+		// Keep package files outside skills/ byte-for-byte, including the
+		// Hermes MCP command pointing at its original Cairn executable.
+		current, err := readPackage(roots[0])
+		if err != nil || digestFiles(current) != previous.SHA256 {
+			return fmt.Errorf("%s: existing skill package differs from the installed version", roots[0])
+		}
+		if !bytes.Equal(current[h.manifestPath()], next[h.manifestPath()]) {
+			return fmt.Errorf("%s: the new skill manifest differs from the installed version", roots[0])
+		}
+		maps.DeleteFunc(next, func(path string, _ []byte) bool { return !strings.HasPrefix(path, "skills/") })
+		for path, data := range current {
+			if !strings.HasPrefix(path, "skills/") {
+				next[path] = data
+			}
+		}
+	}
 	sum := digestFiles(next)
-	if sum == previous.SHA256 {
+	if !skillOnly && sum == previous.SHA256 {
 		return nil
 	}
 	refresh := skillRefresh{Old: previous.SHA256, New: sum}
-	for _, root := range h.skillRoots(p) {
+	for _, root := range roots {
 		current, err := readPackage(root)
 		if err != nil || digestFiles(current) != previous.SHA256 || !bytes.Equal(current[h.manifestPath()], next[h.manifestPath()]) {
 			return fmt.Errorf("%s: existing skill files or the new skill manifest differ from the installed version", root)
@@ -492,6 +510,9 @@ func (s Service) refreshSkill(ctx context.Context, opts InstallOptions, rec inst
 			return fmt.Errorf("%s: refresh staging directory is already present", temp)
 		}
 		refresh.Swaps = append(refresh.Swaps, skillSwap{root, temp})
+	}
+	if sum == previous.SHA256 {
+		return nil
 	}
 	j.Operation, j.Step, j.Skill = "refresh", "refresh skill directories", &refresh
 	if err := save(j); err != nil {

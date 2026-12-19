@@ -290,7 +290,7 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 				if err := s.upgradeUnbound(ctx, opts, rec); err != nil {
 					return err
 				}
-				if err := s.refreshSkill(ctx, opts, rec, s.publication(rec), h, j, save); err != nil {
+				if err := s.refreshSkill(ctx, opts, rec, s.publication(rec), h, j, save, false); err != nil {
 					return err
 				}
 				rec, err = s.Store.Load(rec.ID)

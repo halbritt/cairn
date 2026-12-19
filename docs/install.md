@@ -300,6 +300,29 @@ After an upgrade, `cairn plugin undo HARNESS --home DIR` returns to the
 previous generation. You can also run `cairn plugin upgrade` yourself after
 installing binaries another way.
 
+### Refresh an installed skill
+
+Run `cairn plugin refresh-skill HARNESS [--home DIR]` to publish the skill
+content embedded in that Cairn binary to one active plugin installation. Use
+the same account directory as the installation. The response gives the
+before and after skill package SHA-256 digests and a `changed` boolean.
+
+This operation keeps the installed runtime generation, hooks, approval,
+profiles, and standalone skill links in place. It requires a consistent,
+enabled active installation. If a transaction is interrupted, inspect its
+recovery guidance with `cairn plugin status` before refreshing.
+
+For rollback, keep a separately built Cairn executable that supports
+`refresh-skill` and embeds the prior skill content. Invoke it directly with
+the same harness, account directory, and Cairn store as shown below.
+
+```sh
+/path/to/prior-skill-build/cairn plugin refresh-skill HARNESS --home DIR
+```
+
+Verify that its after digest matches the before digest from the original
+refresh. Keep both executables outside the managed plugin directories.
+
 ### Standalone skill links
 
 If you linked the Cairn skills from a source checkout, for example

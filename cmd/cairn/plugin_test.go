@@ -53,3 +53,22 @@ func TestPluginCLIUpgradeWithoutInstallations(t *testing.T) {
 		t.Fatalf("upgrade accepted a harness: %+v (exit %d)", reply, code)
 	}
 }
+
+func TestPluginCLIRefreshSkill(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CAIRN_HOME", root)
+	t.Setenv("PATH", filepath.Join(root, "empty-path"))
+	home := filepath.Join(root, "claude")
+	for _, name := range []string{"assets", "profile", "collection", "executable"} {
+		value, err := run(t.Context(), []string{"plugin", "refresh-skill", "claude", "--" + name, "unused"}, nil)
+		reply, code := commandEnvelope(value, err)
+		if code == 0 || !strings.Contains(reply.Message, "flag provided but not defined: -"+name) {
+			t.Fatalf("refresh-skill accepted --%s: %+v", name, reply)
+		}
+	}
+	value, err := run(t.Context(), []string{"plugin", "refresh-skill", "claude", "--home", home}, nil)
+	reply, code := commandEnvelope(value, err)
+	if code == 0 || !strings.Contains(reply.Message, "no installed Cairn package") {
+		t.Fatalf("refresh-skill without installation or sibling lifecycle: %+v", reply)
+	}
+}
