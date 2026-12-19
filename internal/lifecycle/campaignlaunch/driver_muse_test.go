@@ -99,6 +99,22 @@ func TestMuseRouteAdmission(t *testing.T) {
 	}
 }
 
+func TestMuseProtocolPinsArePaired(t *testing.T) {
+	const old = "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5"
+	const current = "sha256:33703b4303bfe0605a52bb2b29607a34709f1cc25acc4e429b320079c97759d2"
+	for _, version := range []string{"1.4.28", "1.5.1", "1.5.2"} {
+		for _, epoch := range []int{0, 1, 2} {
+			for _, fingerprint := range []string{old, current, ""} {
+				want := version == "1.4.28" && epoch == 0 && fingerprint == old ||
+					version == "1.5.1" && epoch == 2 && fingerprint == current
+				if got := supportedMuseProtocol(version, epoch, fingerprint); got != want {
+					t.Errorf("protocol %q epoch %d fingerprint %q accepted = %t", version, epoch, fingerprint, got)
+				}
+			}
+		}
+	}
+}
+
 func TestMuseContinuingRole(t *testing.T) {
 	for _, tc := range []struct {
 		mode    string
@@ -106,6 +122,11 @@ func TestMuseContinuingRole(t *testing.T) {
 		failure string
 	}{
 		{"normal", []string{"session/start", "turn/start", "turn/start"}, ""},
+		{"msp-151", []string{"session/start", "turn/start", "turn/start"}, ""},
+		{"msp-151-recover", []string{"session/start", "turn/start", "session/resume", "turn/start"}, ""},
+		{"msp-151-filter", []string{"session/start", "turn/start"}, "muse_turn_unsettled"},
+		{"msp-151-refusal", []string{"session/start", "turn/start"}, "muse_turn_unsettled"},
+		{"msp-151-partial", []string{"session/start", "turn/start", "session/resume"}, "muse_turn_unsettled"},
 		{"lost-start-ack", []string{"session/start", "session/resume", "turn/start", "turn/start"}, ""},
 		{"lost-completion", []string{"session/start", "turn/start", "session/resume", "turn/start"}, ""},
 		{"lost-turn-ack", []string{"session/start", "turn/start", "session/resume"}, "muse_turn_unsettled"},
@@ -243,7 +264,7 @@ func museFixture(t *testing.T, mode string) (Config, EffectiveExecution, *attemp
 		t.Fatal(err)
 	}
 	exe := filepath.Join(root, "muse-fixture")
-	script := fmt.Sprintf(museFixtureExecutable, mode, museStableFingerprint, museFixtureDelivery)
+	script := fmt.Sprintf(museFixtureExecutable, mode, museFixtureDelivery)
 	if err := os.WriteFile(exe, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +291,10 @@ func museFixture(t *testing.T, mode string) (Config, EffectiveExecution, *attemp
 const museFixtureExecutable = `#!/usr/bin/env python3
 import json, os, pathlib, sys
 
-mode, fingerprint, delivery = %q, %q, %q
+mode, delivery = %q, %q
+version, epoch, fingerprint = "1.4.28", 0, "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5"
+if mode.startswith("msp-151"):
+    version, epoch, fingerprint = "1.5.1", 2, "sha256:33703b4303bfe0605a52bb2b29607a34709f1cc25acc4e429b320079c97759d2"
 model = "muse-wonder-full-1.0"
 assert sys.argv[1:] == ["serve", "--provider", "meta", "--model", model,
                         "--contributor-mode", "off", "--disable-request-user-input"]
@@ -289,8 +313,8 @@ for line in sys.stdin:
     rid = req.get("id")
     if method == "initialize":
         assert p["capabilities"]["requestedCapabilities"] == ["sessionMcp"]
-        emit(id=rid,result={"serverInfo":{"name":"muse","version":"1.4.28"},
-                            "schema":{"version":1,"compatibilityEpoch":0,"fingerprint":fingerprint},
+        emit(id=rid,result={"serverInfo":{"name":"muse","version":version},
+                            "schema":{"version":1,"compatibilityEpoch":epoch,"fingerprint":fingerprint},
                             "sessionDurability":"durable","grantedCapabilities":["sessionMcp"]})
         continue
     if method == "initialized":
@@ -327,12 +351,15 @@ for line in sys.stdin:
         state = json.loads(durable.read_text())
         first = "last" not in state
         state["last"] = {"terminal":"completed","turnId":turn}
+        if mode.startswith("msp-151"):
+            state["last"]["finishReason"] = {"msp-151-filter":"content_filter",
+                                             "msp-151-partial":"length"}.get(mode,"stop")
         durable.write_text(json.dumps(state))
         if first and mode == "lost-turn-ack":
             sys.exit(0)
         emit(id=rid,result={"commandId":turn,"turnId":turn,"status":"accepted",
                             "disposition":"started","startedNewTurn":True})
-        if first and mode == "lost-completion":
+        if first and mode in ("lost-completion","msp-151-recover","msp-151-partial"):
             sys.exit(0)
         if mode == "hold":
             continue
@@ -340,7 +367,9 @@ for line in sys.stdin:
             emit(method="turn/modelRetryScheduled",
                  params={"sessionId":session,"turnId":turn,"httpStatus":429})
             continue
-        outcome = {"sessionId":session,"turnId":turn,"terminal":"completed"}
+        outcome = {"sessionId":session,**state["last"]}
+        if mode == "msp-151-refusal":
+            outcome.update(refusal={"reason":"fixture-sensitive-diagnostic"})
         if mode == "auth":
             outcome.update(terminal="failed", error={"kind":"authRequired","message":"fixture-sensitive-diagnostic"})
         emit(method="turn/completed",params=outcome)

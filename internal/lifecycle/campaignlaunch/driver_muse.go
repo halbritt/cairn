@@ -77,11 +77,8 @@ type museSessionResult struct {
 		} `json:"approvalMode"`
 		ActiveTurnID *string `json:"activeTurnId"`
 	} `json:"session"`
-	LastTurn *struct {
-		ID       string `json:"turnId"`
-		Terminal string `json:"terminal"`
-	} `json:"lastTurn"`
-	Pending []json.RawMessage `json:"pendingRequests"`
+	LastTurn *museTurnOutcome  `json:"lastTurn"`
+	Pending  []json.RawMessage `json:"pendingRequests"`
 }
 
 func (m *museMSP) openSession(ctx context.Context, cfg Config, eff EffectiveExecution, rec AttemptRecord, journal museJournal, fresh bool) (museSessionResult, error) {
@@ -214,7 +211,7 @@ func runMuseRole(ctx context.Context, cfg Config, eff EffectiveExecution, state 
 		}
 		if journal.Pending != nil {
 			if journal.Pending.TurnID == "" || result.LastTurn == nil ||
-				result.LastTurn.ID != journal.Pending.TurnID || result.LastTurn.Terminal != "completed" {
+				result.LastTurn.TurnID != journal.Pending.TurnID || !result.LastTurn.completed() {
 				return museAmbiguousTurn()
 			}
 			journal.Pending = nil

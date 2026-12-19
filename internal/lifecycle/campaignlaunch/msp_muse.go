@@ -18,7 +18,32 @@ import (
 	"github.com/halbritt/cairn/core"
 )
 
-const museStableFingerprint = "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5"
+// Version, epoch and stable schema are one compatibility decision. Never
+// accept a new epoch based on the executable name or version alone.
+func supportedMuseProtocol(version string, epoch int, fingerprint string) bool {
+	switch version {
+	case "1.4.28":
+		return epoch == 0 && fingerprint == "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5"
+	case "1.5.1":
+		return epoch == 2 && fingerprint == "sha256:33703b4303bfe0605a52bb2b29607a34709f1cc25acc4e429b320079c97759d2"
+	default:
+		return false
+	}
+}
+
+// The host may finish processing a turn even if the provider truncated
+// or refused the answer. Use the same evidence on the wire and on resume.
+type museTurnOutcome struct {
+	TurnID       string    `json:"turnId"`
+	Terminal     string    `json:"terminal"`
+	FinishReason string    `json:"finishReason"`
+	Refusal      *struct{} `json:"refusal"`
+}
+
+func (o museTurnOutcome) completed() bool {
+	return o.Terminal == "completed" && o.Refusal == nil &&
+		o.FinishReason != "length" && o.FinishReason != "content_filter"
+}
 
 var errMuseTransport = errors.New("Muse MSP process connection ended")
 
@@ -231,9 +256,9 @@ func (m *museMSP) initialize(ctx context.Context) error {
 	if err := m.call(ctx, "initialize", params, &result); err != nil {
 		return err
 	}
-	if result.Server.Name != "muse" || result.Server.Version != "1.4.28" ||
-		result.Schema.Version != 1 || result.Schema.Epoch == nil || *result.Schema.Epoch != 0 ||
-		result.Schema.Fingerprint != museStableFingerprint || result.Durability != "durable" ||
+	if result.Server.Name != "muse" || result.Schema.Version != 1 || result.Schema.Epoch == nil ||
+		!supportedMuseProtocol(result.Server.Version, *result.Schema.Epoch, result.Schema.Fingerprint) ||
+		result.Durability != "durable" ||
 		!slices.Contains(result.Capabilities, "sessionMcp") {
 		return errors.New("Muse MSP protocol, durability or session MCP capability does not match the pinned image")
 	}
@@ -360,9 +385,8 @@ func executeMuseTurn(
 			}
 		}
 		var event struct {
+			museTurnOutcome
 			SessionID  string `json:"sessionId"`
-			TurnID     string `json:"turnId"`
-			Terminal   string `json:"terminal"`
 			HTTPStatus int    `json:"httpStatus"`
 			ErrorKind  string `json:"errorKind"`
 			Error      *struct {
@@ -386,6 +410,9 @@ func executeMuseTurn(
 			done = true
 			switch event.Terminal {
 			case "completed":
+				if !event.completed() {
+					return museAmbiguousTurn()
+				}
 				return nil
 			case "failed":
 				if event.Error != nil {

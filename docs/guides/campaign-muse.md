@@ -7,8 +7,12 @@ interactive Muse terminal and its session store are independent.
 
 ## Configure the launcher
 
-Use the versioned Muse Code 1.4.28 build with the stable MSP fingerprint in
-[the driver](../../internal/lifecycle/campaignlaunch/msp_muse.go). Use the
+Use a versioned Muse Code executable. The
+[driver](../../internal/lifecycle/campaignlaunch/msp_muse.go) accepts 1.5.1
+at compatibility epoch 2 and 1.4.28 at epoch 0. Each version must report
+its own exact stable MSP fingerprint. Keep the pinned executable outside
+the updater's cleanup directory. Verify its digest after copying it.
+Keep the previous executable until rollback is no longer needed. Use the
 owner's existing Muse account sign-in, which comes from `muse login`. The
 offline route check reads the protected Muse account store under
 `$XDG_CONFIG_HOME/muse/auth.json`, or `$HOME/.config/muse/auth.json` when
@@ -39,7 +43,7 @@ example uses Wonder Full and high effort.
   "max_concurrent": 1,
   "launch_spacing_seconds": 5,
   "coordination_binding": "muse-campaign",
-  "command": ["/absolute/path/to/muse-bin-1.4.28-R10562.1"],
+  "command": ["/absolute/path/to/muse-bin-1.5.1-R11278.1"],
   "command_env": {
     "CAIRN_BIN": "/absolute/path/to/cairn/bin/cairn",
     "MUSE_REASONING_EFFORT": "high",
@@ -76,7 +80,10 @@ The launcher records native admission before sending another input. It can
 reopen an interrupted session once per runner invocation and continue when
 the exact acknowledged turn has a durable completed record. With a lost turn
 acknowledgment, a pending approval, or an unsettled delivery, it stops for
-reconciliation. Auth failure and provider quota refusal stop the role on the
+reconciliation. A reported provider refusal, content filter or length cutoff
+also requires reconciliation, even when the host marks the turn complete.
+Check the destination receipt before inferring that work succeeded.
+Auth failure and provider quota refusal stop the role on the
 selected subscription. The launcher strips inherited API keys and provider
 overrides. The selected account supplies its native OAuth credentials.
 
