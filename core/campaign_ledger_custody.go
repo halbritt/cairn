@@ -30,6 +30,21 @@ const ledgerLeaseSQL = `CASE WHEN i.custody_until > clock_timestamp()
           AND a.database_generation=(SELECT generation FROM cairn.retrieval_generation WHERE singleton)))
     THEN i.custody_until END`
 
+// A managed wake rotates the execution for the same native session. Move only
+// existing, unexpired grants from the previous execution in that campaign.
+// Registration holds the event gate and session row and commits both changes
+// together. The grant deadline, item revision, and owner do not change.
+func transferManagedLedgerCustodyTx(ctx context.Context, tx pgx.Tx, repo, campaign, owner, oldExecution, newExecution string) error {
+	_, err := tx.Exec(ctx, `UPDATE cairn.campaign_ledger_item i
+		SET custody_execution=$5::uuid
+		WHERE i.repo=$1 AND i.campaign=$2 AND i.owner=$3
+		  AND i.custody_execution=$4::uuid AND i.custody_until>clock_timestamp()
+		  AND EXISTS (SELECT 1 FROM cairn.agent_team_member m
+		              WHERE m.repo=i.repo AND m.campaign=i.campaign AND m.member=i.owner AND m.active)`,
+		repo, campaign, owner, oldExecution, newExecution)
+	return err
+}
+
 // checkLedgerCustodyTx runs after the normal hierarchy and revision checks,
 // under the item lock. Journal preflight and settlement both call it, since
 // authority and custody can change between reservation and linking.

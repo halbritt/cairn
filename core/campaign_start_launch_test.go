@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -243,6 +244,40 @@ func TestCampaignStartBindRestartRebindAndWorkspaceCheck(t *testing.T) {
 		t.Fatalf("initial bind: %+v %v", ready, err)
 	}
 
+	assignment := SetCampaignLedgerItemRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "camp-rebind",
+		Kind: "assignment", ItemKey: "managed-custody", Owner: docSess1.Inbox,
+		Status: "planned", Summary: "Review evidence",
+	}
+	if _, err = x.leadView.SetCampaignLedgerItem(ctx, assignment, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	checkCustody := func(expectedExecution string, available bool, revision int64) time.Time {
+		t.Helper()
+		snapshot, err := x.leadView.GetCampaignLedger(ctx, GetCampaignLedgerRequest{
+			Repo: f.repo, Campaign: "camp-rebind",
+		}, f.dest)
+		if err != nil || len(snapshot.Assignments) != 1 {
+			t.Fatalf("ledger snapshot: %+v %v", snapshot, err)
+		}
+		item := snapshot.Assignments[0]
+		if item.Owner != docSess1.Inbox || item.Custody == nil || item.Custody.Available != available {
+			t.Fatalf("unexpected assignment custody: %+v", item.Custody)
+		}
+		var execution string
+		var deadline time.Time
+		if err = op.pool.QueryRow(ctx, `SELECT custody_execution::text, custody_until
+			FROM cairn.campaign_ledger_item WHERE repo=$1 AND campaign=$2 AND item_key=$3`,
+			f.repo, assignment.Campaign, assignment.ItemKey).Scan(&execution, &deadline); err != nil {
+			t.Fatal(err)
+		}
+		if execution != expectedExecution || item.Revision != revision {
+			t.Fatalf("custody execution or revision changed incorrectly: execution %s revision %d", execution, item.Revision)
+		}
+		return deadline
+	}
+	deadline := checkCustody(docSess1.ExecutionID, false, 1)
+
 	// AR-M8: Interactive resume (without RoleAttemptID) or wrong RoleAttemptID
 	// while the headless role session is live must be refused with AGENT_BUSY.
 	reRegReq := RegisterAgentRequest{
@@ -313,6 +348,15 @@ func TestCampaignStartBindRestartRebindAndWorkspaceCheck(t *testing.T) {
 	if holderExec != docSess2.ExecutionID {
 		t.Fatalf("expected documentarian holder_execution_id=%s, got %s", docSess2.ExecutionID, holderExec)
 	}
+	if after := checkCustody(docSess2.ExecutionID, false, 1); !after.Equal(deadline) {
+		t.Fatalf("managed rebind changed custody deadline from %s to %s", deadline, after)
+	}
+	staleWrite := assignment
+	staleWrite.RequestID = uuid.NewString()
+	staleWrite.Status = "in_progress"
+	staleWrite.ExpectedRevision = 1
+	_, err = f.view(sessionRef(docSess1)).SetCampaignLedgerItem(ctx, staleWrite, f.dest)
+	requireCode(t, err, "STALE_SESSION")
 	// Idempotent repeat re-bind with a fresh request_id stays enrolled/ready.
 	if again, err := owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
@@ -320,6 +364,40 @@ func TestCampaignStartBindRestartRebindAndWorkspaceCheck(t *testing.T) {
 	}, f.dest); err != nil || again.State != CampaignStartReady {
 		t.Fatalf("idempotent rebind: %+v %v", again, err)
 	}
+
+	// An expired grant stays with the old execution through a managed wake.
+	if _, err = op.pool.Exec(ctx, `UPDATE cairn.campaign_ledger_item
+		SET custody_until=clock_timestamp()-interval '1 second'
+		WHERE repo=$1 AND campaign=$2 AND item_key=$3`, f.repo, assignment.Campaign, assignment.ItemKey); err != nil {
+		t.Fatal(err)
+	}
+	reRegReq.RequestID = uuid.NewString()
+	docSess3, err := f.receiver.RegisterAgent(ctx, reRegReq, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCustody(docSess2.ExecutionID, true, 1)
+	if _, err = owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
+		AttemptID: claim.Launch.AttemptID, AgentID: docSess3.AgentID, ExecutionID: docSess3.ExecutionID,
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	// An explicit leave is still a release, even with a matching attempt on resume.
+	assignment.RequestID = uuid.NewString()
+	assignment.ExpectedRevision = 1
+	if _, err = x.leadView.SetCampaignLedgerItem(ctx, assignment, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.receiver.LeaveAgent(ctx, sessionRef(docSess3), f.dest); err != nil {
+		t.Fatal(err)
+	}
+	reRegReq.RequestID = uuid.NewString()
+	docSess4, err := f.receiver.RegisterAgent(ctx, reRegReq, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCustody(docSess3.ExecutionID, true, 2)
 
 	// Completed start refuses re-bind.
 	if _, err = x.leadView.ReportCampaignStartResult(ctx, CampaignStartResultRequest{
@@ -330,7 +408,7 @@ func TestCampaignStartBindRestartRebindAndWorkspaceCheck(t *testing.T) {
 	}
 	if _, err = owner.BindCampaignStartRole(ctx, BindCampaignStartRoleRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, StartID: st.StartID, Role: "documentarian",
-		AttemptID: claim.Launch.AttemptID, AgentID: docSess2.AgentID, ExecutionID: docSess2.ExecutionID,
+		AttemptID: claim.Launch.AttemptID, AgentID: docSess4.AgentID, ExecutionID: docSess4.ExecutionID,
 	}, f.dest); Code(err) != "INVALID_STATE" {
 		t.Fatalf("completed start rebind: %v", err)
 	}
