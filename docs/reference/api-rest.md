@@ -93,7 +93,11 @@ stopped. A receipt stored before these fields existed replays without them.
 `ledger-handoff-check` returns `would_move` with the deliveries that would move
 now, in the same entry form, and the number of queued notices. Only the holder
 session, its profile owner or an operator receives the entries; other callers
-receive the counts.
+receive the counts. A destination without local access sees no local event in
+the entries or the counts. `would_move` is a preview: it can change before the
+handoff, and it cannot know which deliveries the handoff will supersede or
+complete, or whether a queued notice will be converted or only change
+recipient.
 
 For example, session registration is `/v1/agent-register`, and publishing an
 event is `/v1/event-publish`. The CLI's `ack` and `complete` commands both map

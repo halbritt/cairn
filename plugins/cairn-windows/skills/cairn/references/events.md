@@ -431,6 +431,9 @@ The receipt lists the deliveries that moved to the successor
 `from_session_stopped` when the outgoing session was stopped. `cairn ledger
 handoff-check` shows the deliveries that would move now; only the holder
 session, its profile owner or an operator sees the list, others see counts.
+It is a preview: it can change before the handoff, and it cannot know which
+deliveries the handoff will supersede or complete, or whether a queued notice
+is converted or only changes recipient.
 
 For a native request, run `jq '{delivery_id, lease_id}' "$INBOX_CONTEXT"`
 with the context path from the issued inbox command. For a compact request,

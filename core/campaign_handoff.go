@@ -67,7 +67,8 @@ type HandoffMove struct {
 
 // CoordinatorHandoffPreview lists the deliveries a handoff would move now.
 // Entries go only to the holder session, its profile owner or an operator;
-// other callers get the counts.
+// other callers get the counts. A destination without local access sees no
+// local event, and gets the counts only for a local holder session.
 type CoordinatorHandoffPreview struct {
 	Deliveries     int            `json:"deliveries"`
 	Listed         bool           `json:"listed"`
@@ -123,34 +124,34 @@ type CoordinatorHandoffResult struct {
 
 // handoffMovableDeliveries selects the outgoing coordinator's deliveries that
 // a handoff moves: $1 repo, $2 outgoing principal, $3 the request delivery
-// the handoff completes (” for none). Use it with cairn.agent_delivery d and
-// cairn.agent_event e joined on event_id.
+// the handoff completes (an empty string for none). Use it with
+// cairn.agent_delivery d and cairn.agent_event e joined on event_id.
 const handoffMovableDeliveries = `e.repo=$1 AND d.consumer=$2 AND d.delivery_id IS DISTINCT FROM NULLIF($3,'')::uuid
 		  AND (d.state='pending' OR (d.state='leased' AND d.lease_until<=clock_timestamp()))`
 
 // listHandoffDeliveriesTx returns at most MaxHandoffDeliveryEntries rows that
-// match where, in event order, and the number of matching rows. The summary
-// of a local event is left out unless allowLocal.
+// match where, in event order, and the number of rows that match where. A row
+// of a local event is counted, but it is never listed unless allowLocal: to
+// leave it out of the count too, put the sensitivity condition in where.
 func listHandoffDeliveriesTx(ctx context.Context, tx pgx.Tx, allowLocal bool, where string, args ...any) ([]HandoffMove, int, error) {
-	rows, err := tx.Query(ctx, `SELECT count(*) OVER (), d.delivery_id::text, e.event_id::text, e.kind, e.publisher,
-		COALESCE(e.summary,''), e.sensitivity, e.created_at,
+	var total int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM cairn.agent_delivery d JOIN cairn.agent_event e ON d.event_id=e.event_id WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.Query(ctx, `SELECT d.delivery_id::text, e.event_id::text, e.kind, e.publisher, COALESCE(e.summary,''), e.created_at,
 		GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - e.created_at))))::bigint
 		FROM cairn.agent_delivery d JOIN cairn.agent_event e ON d.event_id=e.event_id
-		WHERE `+where+` ORDER BY e.position, d.delivery_id LIMIT `+fmt.Sprint(MaxHandoffDeliveryEntries), args...)
+		WHERE (`+where+`) AND (e.sensitivity='shareable' OR $`+fmt.Sprint(len(args)+1)+`)
+		ORDER BY e.position, d.delivery_id LIMIT `+fmt.Sprint(MaxHandoffDeliveryEntries), append(args, allowLocal)...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 	list := []HandoffMove{}
-	total := 0
 	for rows.Next() {
 		var h HandoffMove
-		var sensitivity string
-		if err := rows.Scan(&total, &h.DeliveryID, &h.EventID, &h.Kind, &h.From, &h.Summary, &sensitivity, &h.CreatedAt, &h.AgeSeconds); err != nil {
+		if err := rows.Scan(&h.DeliveryID, &h.EventID, &h.Kind, &h.From, &h.Summary, &h.CreatedAt, &h.AgeSeconds); err != nil {
 			return nil, 0, err
-		}
-		if sensitivity != "shareable" && !allowLocal {
-			h.Summary = ""
 		}
 		list = append(list, h)
 	}
@@ -357,10 +358,13 @@ func (s *Store) CheckCoordinatorHandoff(ctx context.Context, req CheckCoordinato
 	if err != nil {
 		return empty, err
 	}
-	// The preview uses the move's own condition. Its senders and summaries
-	// are the holder's inbox, so only the callers that may perform the
-	// handoff (the rule of handoffCampaignCoordinatorTx) see the entries.
-	entries, total, err := listHandoffDeliveriesTx(ctx, tx, dest.AllowLocal, handoffMovableDeliveries, repo, camp.RootAgent, "")
+	// The preview uses the move's own condition. A local event is neither
+	// listed nor counted for a destination without local access. The senders
+	// and summaries are the holder's inbox, so only the callers that may
+	// perform the handoff (the rule of handoffCampaignCoordinatorTx) see the
+	// entries; a local holder session, which that handoff refuses to such a
+	// destination, gives the counts only.
+	entries, total, err := listHandoffDeliveriesTx(ctx, tx, dest.AllowLocal, handoffMovableDeliveries+` AND (e.sensitivity='shareable' OR $4)`, repo, camp.RootAgent, "", dest.AllowLocal)
 	if err != nil {
 		return empty, err
 	}
@@ -369,11 +373,22 @@ func (s *Store) CheckCoordinatorHandoff(ctx context.Context, req CheckCoordinato
 	if err != nil {
 		return empty, err
 	}
-	if err = tx.QueryRow(ctx, `SELECT count(*) FROM cairn.agent_organic_notice WHERE repo=$1 AND recipient_inbox=$2 AND state='queued' AND expires_at>clock_timestamp() AND restore_generation=$3`, repo, camp.RootAgent, generation).Scan(&preview.QueuedNotices); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM cairn.agent_organic_notice q JOIN cairn.agent_event e ON q.event_id=e.event_id
+		WHERE q.repo=$1 AND q.recipient_inbox=$2 AND q.state='queued' AND q.expires_at>clock_timestamp() AND q.restore_generation=$3
+		  AND (e.sensitivity='shareable' OR $4)`, repo, camp.RootAgent, generation, dest.AllowLocal).Scan(&preview.QueuedNotices); err != nil {
 		return empty, err
 	}
+	localHolder := false
+	if holderID, ok := strings.CutPrefix(camp.RootAgent, "agent/"); ok && !dest.AllowLocal && validID(holderID) == nil {
+		var holderVis string
+		err = tx.QueryRow(ctx, `SELECT visibility FROM cairn.agent_session WHERE agent_id=$1 AND repo=$2`, holderID, repo).Scan(&holderVis)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return empty, err
+		}
+		localHolder = err == nil && holderVis == "local"
+	}
 	caller := s.channel.Principal
-	if s.channel.Operator || caller == camp.RootAgent || (s.session == nil && predPtr != nil && caller == predPtr.ProfileOwner) {
+	if !localHolder && (s.channel.Operator || caller == camp.RootAgent || (s.session == nil && predPtr != nil && caller == predPtr.ProfileOwner)) {
 		preview.Listed = true
 		preview.Entries = &entries
 		preview.EntriesOmitted = total - len(entries)

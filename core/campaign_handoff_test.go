@@ -463,6 +463,28 @@ func TestCoordinatorHandoffBusyGuardAuthorizationAndSensitivityIsolation(t *test
 	// The send is stored shareable (CAIRN-1152); start from a pending event
 	// that an older binary stored local.
 	markLocalEvent(t, leadView, pending.Event)
+	// handoff-check leaves the local event out entirely for a destination
+	// without local access, from the entries and the counts; with local
+	// access it is listed and counted.
+	previewOf := func(s *Store, dest Destination) CoordinatorHandoffPreview {
+		t.Helper()
+		st, err := s.CheckCoordinatorHandoff(ctx, CheckCoordinatorHandoffRequest{Repo: f.repo, Campaign: "guards"}, dest)
+		if err != nil || st.WouldMove == nil || !st.WouldMove.Listed || st.WouldMove.Entries == nil {
+			t.Fatalf("handoff-check preview (%s): %+v %v", dest.Name, st.WouldMove, err)
+		}
+		return *st.WouldMove
+	}
+	listsEvent := func(p CoordinatorHandoffPreview, eventID string) bool {
+		return slices.ContainsFunc(*p.Entries, func(m HandoffMove) bool { return m.EventID == eventID })
+	}
+	hostedPreview, localPreview := previewOf(f.receiver, f.dest), previewOf(f.receiver, localDst)
+	if listsEvent(hostedPreview, pending.Event.EventID) || !listsEvent(localPreview, pending.Event.EventID) ||
+		hostedPreview.Deliveries != localPreview.Deliveries-1 {
+		t.Fatalf("local pending event in handoff-check: hosted %+v, local %+v", hostedPreview, localPreview)
+	}
+	if holder := previewOf(rootView, f.dest); listsEvent(holder, pending.Event.EventID) || holder.Deliveries != hostedPreview.Deliveries {
+		t.Fatalf("local pending event in the holder's hosted handoff-check: %+v", holder)
+	}
 	_, err = rootView.HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
 		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "guards",
 		NewSession: &NewCoordinatorSessionSpec{Binding: "guard-root", NativeSessionID: "hosted-succ"},
