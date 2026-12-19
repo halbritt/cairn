@@ -252,7 +252,7 @@ func publicationPlan(pub PublishEventRequest, saveSource bool) journalPlan {
 	return plan
 }
 
-func (s *Store) preflightLedgerRouteTx(ctx context.Context, tx pgx.Tx, repo, campaign string, p journalPlan, dest Destination) error {
+func (s *Store) preflightLedgerRouteTx(ctx context.Context, tx pgx.Tx, repo, campaign, sensitivity string, p journalPlan, dest Destination) error {
 	if p.destination.Type == "agent" {
 		role, ok, err := canonicalRoleAddress(p.destination.Name)
 		if err != nil {
@@ -260,6 +260,21 @@ func (s *Store) preflightLedgerRouteTx(ctx context.Context, tx pgx.Tx, repo, cam
 		}
 		if ok && !strings.HasPrefix(role, "role/"+campaign+"/") {
 			return failure("INVALID_REQUEST", "role destination belongs to another campaign. Use a role in the ledger campaign")
+		}
+		if !ok {
+			// A retired coordinator's direct inbox can now forward to a role.
+			// Reuse publication's visibility filters. CompleteEvent creates a
+			// shareable result even if the original delivery was local.
+			if p.reply {
+				sensitivity = "shareable"
+			}
+			_, route, err := resolveCampaignRoleDestinationTx(ctx, tx, repo, sensitivity, dest.AllowLocal, p.destination)
+			if err != nil {
+				return err
+			}
+			if route != nil && route.RoleAddress != "" && route.Campaign != campaign {
+				return failure("INVALID_REQUEST", "retired coordinator forwards to another campaign. Check the current recipient")
+			}
 		}
 	}
 	if p.reply && p.requestCampaign != "" && p.requestCampaign != campaign {
@@ -329,7 +344,7 @@ func (s *Store) reserveOrLoadJournal(ctx context.Context, repo, campaign, opKey,
 		if err = s.preflightLedgerLinkTx(ctx, tx, camp, opName, itemKey, itemKind, itemStatus, defaultOwner); err != nil {
 			return out, camp, err
 		}
-		if err = s.preflightLedgerRouteTx(ctx, tx, repo, campaign, plan, dest); err != nil {
+		if err = s.preflightLedgerRouteTx(ctx, tx, repo, campaign, opSens, plan, dest); err != nil {
 			return out, camp, err
 		}
 		out.intentSHA256 = intentHash

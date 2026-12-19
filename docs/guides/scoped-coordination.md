@@ -375,7 +375,9 @@ Deliverables view.
   publication to a role in another campaign fails before reserving an
   operation or saving a source. For an authorized cross-team request,
   check the other team's current principal and use the direct address.
-  Normal routing and membership checks still apply.
+  The check also covers an old coordinator address that already forwards
+  to a role in another campaign. A handoff can still change the route
+  after the check. Publication checks routing and membership again.
 - When a request names a different campaign, use the completion and reply
   commands from its original inbox context. On a new operation,
   `ledger complete --reply-to` rejects the mismatch before consuming the

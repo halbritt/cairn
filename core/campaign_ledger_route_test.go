@@ -251,4 +251,65 @@ func TestCampaignLedgerRoutePreflight(t *testing.T) {
 		_, err = worker.CampaignSend(ctx, notice, f.dest)
 		requireCode(t, err, "IDEMPOTENCY_CONFLICT")
 	})
+	t.Run("forwarded-address-after-handoff", func(t *testing.T) {
+		previous := f.register(nativeAgent{Binding: "forward-old", Native: "before"})
+		prev := f.view(sessionRef(previous))
+		fresh := f.register(nativeAgent{Binding: "forward-reader"})
+		reader := f.view(sessionRef(fresh))
+		for name, root := range map[string]AgentInstance{"archive": previous, "reader": fresh} {
+			if _, err := f.view(sessionRef(root)).SetTeamCampaign(ctx, SetTeamCampaignRequest{
+				RequestID: uuid.NewString(), Repo: f.repo, Campaign: name, RootAgent: root.Inbox, Sensitivity: "shareable",
+			}, f.dest); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ref := RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version}
+		// Before the handoff the principal is an ordinary direct recipient.
+		pub := PublishEventRequest{Kind: "notice", Action: "review", Destination: EventDestination{Type: "agent", Name: previous.Inbox}, Summary: "Confirm review"}
+		send := CampaignSendRequest{Repo: f.repo, Campaign: "reader", OpKey: "direct-before", Shareable: true, Body: "Confirm review", Publication: pub}
+		original, err := reader.CampaignSend(ctx, send, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := prev.PublishEvent(ctx, PublishEventRequest{RequestID: uuid.NewString(), Repo: f.repo, Kind: "request", Summary: "Check receipt", Ref: ref, Destination: EventDestination{Type: "agent", Name: fresh.Inbox}}, f.dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := claimNext(t, f, reader)
+		if d.Event.EventID != req.EventID || d.Event.Campaign != "" {
+			t.Fatal("expected personal request")
+		}
+		change, err := prev.HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
+			RequestID: uuid.NewString(), Repo: f.repo, Campaign: "archive", Shareable: true,
+			NewSession: &NewCoordinatorSessionSpec{Binding: "forward-old", NativeSessionID: "next"},
+		}, f.dest)
+		if err != nil || !change.Performed {
+			t.Fatalf("handoff: %v", err)
+		}
+		before := counts(t)
+		retry, err := reader.CampaignSend(ctx, send, f.dest)
+		if err != nil || retry.Event.EventID != original.Event.EventID || counts(t) != before {
+			t.Fatalf("handoff changed an existing receipt: %v", err)
+		}
+		send.OpKey = "direct-after"
+		_, err = reader.CampaignSend(ctx, send, f.dest)
+		requireCode(t, err, "INVALID_REQUEST")
+		if got := counts(t); got != before {
+			t.Errorf("send to a forwarded address left effects: %v -> %v", before, got)
+		}
+		pub.Ref = ref
+		_, err = reader.CampaignPublish(ctx, CampaignPublishRequest{Repo: f.repo, Campaign: "reader", OpKey: "publish-after", Publication: pub}, f.dest)
+		requireCode(t, err, "INVALID_REQUEST")
+		if got := counts(t); got != before {
+			t.Errorf("publication to a forwarded address left effects: %v -> %v", before, got)
+		}
+		_, err = reader.CampaignComplete(ctx, CampaignCompleteRequest{Repo: f.repo, Campaign: "reader", OpKey: "reply-after", DeliveryID: d.DeliveryID, LeaseID: d.LeaseID, Body: "Confirmed", Shareable: true, ReplyTo: previous.Inbox, Summary: "Confirmed"}, f.dest)
+		requireCode(t, err, "INVALID_REQUEST")
+		if got := counts(t); got != before {
+			t.Errorf("reply to a forwarded address left effects: %v -> %v", before, got)
+		}
+		if _, err := reader.CompleteEvent(ctx, CompleteEventRequest{RequestID: uuid.NewString(), DeliveryID: d.DeliveryID, LeaseID: d.LeaseID, Disposition: "ignored", Code: "unsupported_kind"}, f.dest); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
