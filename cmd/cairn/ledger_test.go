@@ -244,3 +244,26 @@ func TestLedgerSetHelpListsStatuses(t *testing.T) {
 		t.Fatalf("unrelated ledger help changed: %v, %v", result, err)
 	}
 }
+
+func TestLedgerManagedWakeCustodyHelp(t *testing.T) {
+	offlineCommandEnvironment(t)
+	for _, args := range [][]string{
+		{"ledger", "--help"},
+		{"agent", "ledger", "set", "--help"},
+		{"ledger", "get", "--help"},
+		{"ticket", "list", "--help"},
+		{"ticket", "handoff", "--help"},
+	} {
+		result, err := run(t.Context(), args, unreadHelpInput{})
+		help, ok := result.(commandHelp)
+		if err != nil || !ok {
+			t.Fatalf("help for %q: %v, %v", args, result, err)
+		}
+		text := strings.Join(strings.Fields(string(help)), " ")
+		for _, rule := range []string{"managed wake", "same role attempt", "without extending", "custody.available", "--expected-revision"} {
+			if !strings.Contains(text, rule) {
+				t.Errorf("help for %q omits %q", args, rule)
+			}
+		}
+	}
+}

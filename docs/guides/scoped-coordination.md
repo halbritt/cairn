@@ -409,10 +409,23 @@ An open assignment (including a ticket), decision, blocker or hold gets
 30-minute interval. A change by the holder to status, summary, detail or the
 result record or version starts a fresh 30 minutes. Supervisor edits,
 heartbeats, no-op writes, delivery links and request retries do not renew it.
-Leave, execution replacement, database generation change or loss of active
-membership makes the grant unavailable immediately. The short online
-presence indicator is advisory. Without an explicit leave, a stalled
-holder loses custody at the progress deadline.
+Leave, ordinary execution replacement, a database generation change or
+loss of active membership ends the grant immediately. The short online
+presence indicator is advisory. A stalled holder loses custody at the
+progress deadline even if it keeps sending heartbeats.
+
+A managed headless wake can change the execution ID while keeping custody.
+The store checks the same native session and bound role attempt, the role's
+configured binding and metadata, and active membership in the active
+campaign. It carries only unexpired grants held by the previous execution
+in that campaign. The owner, item revision and lease deadline stay the same.
+A missed presence heartbeat alone does not prevent this transfer.
+
+After a wake, read `cairn ledger get` before assigning the work again.
+If `custody.holder` still names the worker, check its progress. If
+`custody.available` is true, reconcile outstanding effects before
+reassigning the item. Neither condition tells you whether a previous
+delivery already ran.
 
 Use the existing hierarchy permissions. A live holder can hand off within
 those permissions. After expiry, read the current revision and assign an
