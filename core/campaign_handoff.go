@@ -661,6 +661,39 @@ func (s *Store) transferCoordinatorStateTx(ctx context.Context, tx pgx.Tx, repo,
 	return transferredDeliveries, len(subs), nil
 }
 
+// releaseManagedCoordinatorTx publishes a terminal role to the launcher in the
+// same transaction as the transfer. A ready start has no further enrollment
+// or reconciliation pass. Leaving the old role enrolled lets a supervisor
+// resume a stopped predecessor. The accepting session remains historical.
+func (s *Store) releaseManagedCoordinatorTx(ctx context.Context, tx pgx.Tx, repo, campaign, oldPrincipal string, dest Destination) error {
+	var startID string
+	err := tx.QueryRow(ctx, `SELECT s.start_id FROM cairn.campaign_start s
+        JOIN cairn.campaign_start_role r USING(repo, start_id)
+        WHERE s.repo=$1 AND s.campaign=$2 AND s.accepted_by=$3
+          AND s.state IN ('enrolling','partial','ready')
+          AND r.role='lead' AND r.principal=$3 AND r.state='enrolled' AND r.mode='headless'
+        ORDER BY s.ordinal DESC LIMIT 1 FOR UPDATE OF s`, repo, campaign, oldPrincipal).Scan(&startID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	m, err := s.loadCampaignStartTx(ctx, tx, repo, startID, dest)
+	if err != nil {
+		return err
+	}
+	lead, ok := m.st.role("lead")
+	if !ok || m.root == "" || m.root == oldPrincipal || lead.Principal != oldPrincipal {
+		return failure("VERSION_CONFLICT", "campaign lead changed during coordinator handoff")
+	}
+	if err := m.markRole(lead, CampaignRoleReleased, "root_handed_off", "campaign root is now "+m.root, "", ""); err != nil {
+		return err
+	}
+	_, err = m.finish()
+	return err
+}
+
 func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req HandoffCampaignCoordinatorRequest, callerSession *agentSessionChannel, dest Destination) (CoordinatorHandoffResult, error) {
 	var empty CoordinatorHandoffResult
 	generation, err := retrievalGeneration(ctx, tx)
@@ -764,6 +797,9 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 	}
 	delivCount, subCount, err := s.transferCoordinatorStateTx(ctx, tx, req.Repo, req.Campaign, oldPrincipal, toAgent.Inbox, toAgent.AgentID, toAgent.ExecutionID, toBinding, caller, generation)
 	if err != nil {
+		return empty, err
+	}
+	if err = s.releaseManagedCoordinatorTx(ctx, tx, req.Repo, req.Campaign, oldPrincipal, dest); err != nil {
 		return empty, err
 	}
 	updatedCamp, err := readTeamCampaignTx(ctx, tx, req.Repo, req.Campaign, dest.AllowLocal, true)

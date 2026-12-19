@@ -643,6 +643,25 @@ the same `CAIRN_HOME`. `team get` shows the new `root_agent`. After the
 reconcile, the failed lead is `released` with reason `root_handed_off`, and
 the new root carries on with the team.
 
+### Transfer a healthy managed lead
+
+Use a coordinator handoff when the current root is ready to leave. Finish
+its leased deliveries first. Keep a record of the active assignments and
+holds, and check the successor's current session before transferring.
+
+For a headless lead that accepted the campaign, the transfer releases its
+enrolled launch role in the same transaction, including on a ready start.
+The launcher can then retire that attempt. The original acceptance stays
+visible in the start history. A lead that was an existing session has no
+managed process to retire.
+
+Check the new root with `team get` and compare the continuing workers
+and holds with the previous ledger. Check the predecessor's role for
+`released` and `root_handed_off` and verify actual exit at its launcher
+before reusing capacity. A released role by itself cannot prove exit.
+The new root can use [the successor briefing](../campaign-successor-briefing.md)
+to follow outstanding work.
+
 ### Cancel an open start
 
 To stop a start that is still open (`awaiting_lead`, `lead_unavailable`,
