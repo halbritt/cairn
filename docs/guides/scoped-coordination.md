@@ -503,10 +503,17 @@ record as its result and publishes a causal response to the requester.
 leaves the delivery as it was. Preserve the same request UUID and arguments
 for an uncertain retry.
 
-`AGENT_BUSY` means there is another unexpired claim or an unfinished host
-attempt. The named request must have a live lease and must belong to the
-outgoing coordinator session. Finish or reconcile busy work before trying
-again.
+The named request must have a live lease and belong to the outgoing
+coordinator session. A handoff also closes the session's ordinary native
+attempt for that exact delivery and lease if it has one. The host can then
+reconcile the turn end without changing the handled result. Another unexpired
+lease, any unfinished wake attempt, or any other unfinished native attempt
+still returns `AGENT_BUSY`. Batch, digest and organic attempts stay busy.
+
+Read the IDs from the context file named in your native inbox command with
+`jq '{delivery_id, lease_id}' "$INBOX_CONTEXT"`. For a compact request, run
+the issued `cairn-inbox inspect HANDLE` command with
+`| jq '.context | {delivery_id, lease_id}'` appended.
 
 A managed turn can keep its host attempt open after the reply is settled.
 If the server reports `AGENT_BUSY`, let the turn finish. A fresh inbox

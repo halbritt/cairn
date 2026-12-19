@@ -578,3 +578,68 @@ func TestWrittenButUnacknowledgedGetsTheExistingReminder(t *testing.T) {
 		t.Fatalf("the turn end after the reminder did not settle: %v", sc.reconciles[before:])
 	}
 }
+
+func TestStoppedCoordinatorTurnEndRecognizesHandoffCompletion(t *testing.T) {
+	for _, watcherRetired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("watcher_retired=%t", watcherRetired), func(t *testing.T) {
+			sc := newAgyIdleScenario(t)
+			raw, err := os.ReadFile(sc.cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sc.cfgPath, bytes.Replace(raw, []byte(`"native_delivery":true`), []byte(`"native_delivery":true,"remind_unacknowledged_turn_end":true`), 1), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sc.pre(t, 0)
+			sc.pending = 1
+			if reply, _ := sc.run(t, "Stop", sc.stop(0, false)); reply["decision"] != "continue" || !sc.delivered(t) {
+				t.Fatalf("delivery %v", reply)
+			}
+			sc.pre(t, 1)
+			attemptID := sc.attemptID(t)
+			state, path := sc.state(t)
+			state.Get("inbox_attempt").Set("admission_kind", value.Text("ordinary"))
+			if watcherRetired {
+				nativePop(state, AttemptKeys...)
+				state.Set("ending", value.Boolean(true))
+				state.Set("ending_reason", value.Text("stale_session"))
+				state.Set("retired", value.Boolean(true))
+			}
+			if err := sc.cli.Host.Persist(path, state); err != nil {
+				t.Fatal(err)
+			}
+			call := sc.cli.Host.Call
+			reconciles := 0
+			sc.cli.Host.Call = func(ctx context.Context, config *value.Value, op string, body *value.Value, options NativeCallOptions) (*value.Value, error) {
+				switch op {
+				case "agent-heartbeat":
+					return nil, nativeRefusal("STALE_SESSION", "session has left")
+				case "agent-directory":
+					stopped := nativeClone(sc.currentAgent)
+					stopped.Set("stopped", value.Boolean(true))
+					return nativeMap("agents", nativeList(stopped)), nil
+				case "session-inbox-reconcile":
+					if !nativeEqual(body.Get("attempt_id"), attemptID) || !value.SameText(body.Get("reason"), "delivery_completed") {
+						t.Fatalf("wrong reconciliation: %+v", body)
+					}
+					reconciles++
+					return nativeMap("attempt_id", attemptID, "reason", "coordinator_handoff"), nil
+				case "agent-register", "agent-context", "session-inbox-claim":
+					t.Fatalf("stopped coordinator did more work: %s", op)
+				}
+				return call(ctx, config, op, body, options)
+			}
+			reply, diagnostic := sc.run(t, "Stop", sc.stop(1, true))
+			state, _ = sc.state(t)
+			wantReconciles := 1
+			if watcherRetired {
+				wantReconciles = 0
+			}
+			if len(reply) != 0 || diagnostic != "" || reconciles != wantReconciles || value.Truth(state.Get("inbox_intent")) ||
+				value.Truth(state.Get("inbox_attempt")) || !value.Truth(state.Get("retired")) ||
+				value.Truth(state.Get("unacknowledged_turn_end_diagnostic")) {
+				t.Fatalf("handoff was not recognized: reply=%v diagnostic=%q reconciles=%d retired=%v attempt=%v", reply, diagnostic, reconciles, value.Truth(state.Get("retired")), state.Get("inbox_attempt"))
+			}
+		})
+	}
+}

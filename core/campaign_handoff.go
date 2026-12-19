@@ -11,7 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const MaxCampaignHandoffNoteLen = 8192
+const (
+	MaxCampaignHandoffNoteLen       = 8192
+	coordinatorHandoffAttemptReason = "coordinator_handoff"
+)
 
 type CheckCoordinatorHandoffRequest struct {
 	Repo     string `json:"repo,omitempty"`
@@ -750,9 +753,21 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 		}
 	}
 	var requestDelivery AgentDelivery
+	var nativeAttemptID string
 	if req.DeliveryID != "" {
 		if callerSession == nil || caller != oldPrincipal {
 			return empty, failure("AUTHORITY_DENIED", "only the outgoing coordinator session can complete its own handoff request")
+		}
+		// Like native hold release, lock the attempt before the delivery. Only
+		// the exact ordinary claim can be closed by settling this request.
+		err = tx.QueryRow(ctx, `SELECT n.attempt_id::text FROM cairn.agent_session_attempt n
+			WHERE n.agent_id=$1 AND n.execution_id=$2 AND n.owner=$3 AND n.repo=$4
+			AND n.delivery_id=$5 AND n.lease_id=$6 AND n.finished_at IS NULL
+			AND n.admission_kind='ordinary' AND n.batch_root IS NULL AND n.organic_root IS NULL
+			AND NOT EXISTS(SELECT 1 FROM cairn.agent_session_digest_item i WHERE i.attempt_id=n.attempt_id)
+			FOR UPDATE`, callerSession.Ref.AgentID, callerSession.Ref.ExecutionID, callerSession.Profile, req.Repo, req.DeliveryID, req.LeaseID).Scan(&nativeAttemptID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return empty, err
 		}
 		requestDelivery, err = s.ownedDelivery(ctx, tx, req.DeliveryID, dest)
 		if err != nil {
@@ -781,8 +796,8 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 	}
 	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cairn.agent_delivery d JOIN cairn.agent_event e USING(event_id) WHERE e.repo=$1 AND d.consumer=$2 AND d.state='leased' AND d.lease_until>clock_timestamp() AND d.delivery_id IS DISTINCT FROM NULLIF($4,'')::uuid)
 		OR EXISTS(SELECT 1 FROM cairn.agent_wake_attempt WHERE repo=$1 AND (consumer=$2 OR ($3::uuid IS NOT NULL AND agent_id=$3::uuid)) AND finished_at IS NULL)
-		OR ($3::uuid IS NOT NULL AND EXISTS(SELECT 1 FROM cairn.agent_session_attempt WHERE agent_id=$3::uuid AND finished_at IS NULL))`,
-		req.Repo, oldPrincipal, oldAgentUUID, req.DeliveryID).Scan(&busy); err != nil {
+		OR ($3::uuid IS NOT NULL AND EXISTS(SELECT 1 FROM cairn.agent_session_attempt WHERE agent_id=$3::uuid AND finished_at IS NULL AND attempt_id IS DISTINCT FROM NULLIF($5,'')::uuid))`,
+		req.Repo, oldPrincipal, oldAgentUUID, req.DeliveryID, nativeAttemptID).Scan(&busy); err != nil {
 		return empty, err
 	}
 	if busy {
@@ -865,6 +880,11 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 	if req.DeliveryID != "" {
 		replyEventID, err = s.completeHandoffRequestTx(ctx, tx, req, requestDelivery, hRef, callerSession, dest)
 		if err != nil {
+			return empty, err
+		}
+	}
+	if nativeAttemptID != "" {
+		if _, err = finishAttempt(ctx, tx, nativeAttemptID, coordinatorHandoffAttemptReason, attemptClose{}); err != nil {
 			return empty, err
 		}
 	}

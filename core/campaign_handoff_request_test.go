@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,7 +33,16 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 		{"causal_response_and_replay", ""},
 		{"another_lease", "AGENT_BUSY"},
 		{"wake_attempt_on_named_delivery", "AGENT_BUSY"},
-		{"native_attempt_on_named_delivery", "AGENT_BUSY"},
+		{"native_attempt_on_named_delivery", ""},
+		{"native_attempt_on_other_delivery", "AGENT_BUSY"},
+		{"native_attempt_with_other_lease", "AGENT_BUSY"},
+		{"native_attempt_from_other_execution", "AGENT_BUSY"},
+		{"native_attempt_from_other_owner", "AGENT_BUSY"},
+		{"native_attempt_and_another_live_lease", "AGENT_BUSY"},
+		{"native_attempt_in_batch", "AGENT_BUSY"},
+		{"native_attempt_in_digest", "AGENT_BUSY"},
+		{"native_attempt_is_organic", "AGENT_BUSY"},
+		{"native_attempt_failed_publication", "DESTINATION_PROHIBITED"},
 		{"unknown_delivery", "NOT_FOUND"},
 		{"foreign_delivery", "NOT_FOUND"},
 		{"mismatched_lease", "STALE_LEASE"},
@@ -47,7 +57,14 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			f := newNativeFixture(t)
-			if tc.name == "failed_publication" {
+			if tc.name == "native_attempt_is_organic" {
+				f.sender.WithCompatibilityPolicy(legacyWorkTestPolicy())
+				f.receiver.WithCompatibilityPolicy(legacyWorkTestPolicy())
+			}
+			native := strings.HasPrefix(tc.name, "native_attempt")
+			failedPublication := tc.name == "failed_publication" || tc.name == "native_attempt_failed_publication"
+			success := tc.name == "causal_response_and_replay" || tc.name == "native_attempt_on_named_delivery"
+			if failedPublication {
 				f.dest = Destination{Name: "local", AllowLocal: true}
 			}
 			root := f.register(nativeAgent{Binding: "handoff-root"})
@@ -73,23 +90,25 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 			if tc.name == "notice_delivery" {
 				publication.Kind, publication.Action = "notice", "review"
 			}
-			if tc.name == "causal_response_and_replay" {
+			if success {
 				publication.ResponseGroup = &ResponseGroupSpec{Deadline: time.Now().Add(5 * time.Minute).UTC(), PartialPolicy: "all"}
 			}
 			event, err := requesterView.PublishEvent(ctx, publication, f.dest)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "failed_publication" {
+			if failedPublication {
 				markLocalEvent(t, requesterView, event)
 			}
 			var delivery AgentDelivery
-			if tc.name == "native_attempt_on_named_delivery" {
+			var attempt *SessionInboxAttempt
+			if native {
 				status, err := requesterView.AgentEventStatus(ctx, EventStatusRequest{EventID: event.EventID}, f.dest)
 				if err != nil || len(status.Deliveries) != 1 {
 					t.Fatalf("request status: %+v %v", status, err)
 				}
-				delivery = f.claim(sessionRef(root), status.Deliveries[0].DeliveryID, "handoff-turn", true).Attempt.Delivery
+				attempt = f.claim(sessionRef(root), status.Deliveries[0].DeliveryID, "handoff-turn", true).Attempt
+				delivery = attempt.Delivery
 			} else {
 				delivery = nextFixture(t, rootView, f.dest)
 			}
@@ -110,6 +129,35 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 			case "wake_attempt_on_named_delivery":
 				f.exec(`INSERT INTO cairn.agent_wake_attempt(attempt_id,repo,consumer,delivery_id,lease_id)
 					VALUES ($1,$2,$3,$4,$5)`, uuid.NewString(), f.repo, root.Inbox, deliveryID, leaseID)
+			case "native_attempt_on_other_delivery":
+				// Normal claims prohibit parallel leases during a native hold.
+				// Model an expired old delivery and a distinct live nominated
+				// lease while keeping the real attempt on its original claim.
+				f.expireLease(deliveryID)
+				_, deliveryID = f.publish("request", root.Inbox)
+				leaseID = uuid.NewString()
+				f.exec(`UPDATE cairn.agent_delivery SET state='leased',lease_id=$2,lease_until=clock_timestamp()+interval '1 minute' WHERE delivery_id=$1`, deliveryID, leaseID)
+			case "native_attempt_with_other_lease":
+				f.exec(`UPDATE cairn.agent_session_attempt SET lease_id=$2 WHERE attempt_id=$1`, attempt.ID, uuid.NewString())
+			case "native_attempt_from_other_execution":
+				f.exec(`UPDATE cairn.agent_session_attempt SET execution_id=$2 WHERE attempt_id=$1`, attempt.ID, uuid.NewString())
+			case "native_attempt_from_other_owner":
+				f.exec(`UPDATE cairn.agent_session_attempt SET owner=$2 WHERE attempt_id=$1`, attempt.ID, f.sender.channel.Principal)
+			case "native_attempt_and_another_live_lease":
+				_, otherID := f.publish("request", root.Inbox)
+				f.exec(`UPDATE cairn.agent_delivery SET state='leased',lease_id=$2,lease_until=clock_timestamp()+interval '1 minute' WHERE delivery_id=$1`, otherID, uuid.NewString())
+			case "native_attempt_in_batch":
+				f.exec(`UPDATE cairn.agent_session_attempt SET batch_root=attempt_id,batch_index=1,batch_limit=3 WHERE attempt_id=$1`, attempt.ID)
+			case "native_attempt_in_digest":
+				f.exec(`UPDATE cairn.agent_session_attempt SET admission_kind='digest',turn_exclusive=false WHERE attempt_id=$1`, attempt.ID)
+				_, itemID := f.publish("notice", root.Inbox)
+				f.exec(`INSERT INTO cairn.agent_session_digest_item(attempt_id,ordinal,delivery_id,lease_id) VALUES($1,1,$2,$3)`, attempt.ID, itemID, uuid.NewString())
+			case "native_attempt_is_organic":
+				f.exec(`UPDATE cairn.agent_session_attempt SET admission_kind='organic' WHERE attempt_id=$1`, attempt.ID)
+				// The retired feature's readiness check is database-wide.
+				t.Cleanup(func() {
+					f.exec(`UPDATE cairn.agent_session_attempt SET admission_kind='ordinary' WHERE attempt_id=$1`, attempt.ID)
+				})
 			case "unknown_delivery":
 				deliveryID = uuid.NewString()
 			case "foreign_delivery":
@@ -137,7 +185,7 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 			}
 			req = handoffRequestDelivery(t, req, deliveryID, leaseID)
 			result, err := caller.HandoffCampaignCoordinator(ctx, req, f.dest)
-			if tc.name != "causal_response_and_replay" {
+			if !success {
 				if tc.code == "" {
 					if err != nil || result.Performed {
 						t.Fatalf("conditional handoff: %+v %v", result, err)
@@ -148,6 +196,12 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 				current, err := rootView.CheckCoordinatorHandoff(ctx, CheckCoordinatorHandoffRequest{Repo: f.repo, Campaign: campaign}, f.dest)
 				if err != nil || current.HolderPrincipal != root.Inbox || current.Stopped {
 					t.Fatalf("coordinator changed on refusal: %+v %v", current, err)
+				}
+				if native {
+					var open bool
+					if err := f.receiver.pool.QueryRow(ctx, `SELECT finished_at IS NULL FROM cairn.agent_session_attempt WHERE attempt_id=$1`, attempt.ID).Scan(&open); err != nil || !open {
+						t.Fatalf("refusal changed the attempt: open=%v err=%v", open, err)
+					}
 				}
 			} else {
 				if err != nil || !result.Performed || result.Handoff == nil || result.ReplyEventID == "" || result.TransferredDeliveries != 0 {
@@ -162,6 +216,22 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 				changed := handoffRequestDelivery(t, req, deliveryID, uuid.NewString())
 				_, err = rootView.HandoffCampaignCoordinator(ctx, changed, f.dest)
 				requireCode(t, err, "IDEMPOTENCY_CONFLICT")
+				if native {
+					var closed bool
+					if err := f.receiver.pool.QueryRow(ctx, `SELECT finished_at IS NOT NULL FROM cairn.agent_session_attempt WHERE attempt_id=$1`, attempt.ID).Scan(&closed); err != nil || !closed {
+						t.Fatalf("handoff did not close the native attempt: closed=%v err=%v", closed, err)
+					}
+					for _, reason := range []string{"delivery_completed", "turn_ended", "process_exited"} {
+						closeReq := SessionInboxReconcile{RequestID: uuid.NewString(), Session: sessionRef(root), AttemptID: attempt.ID, Reason: reason}
+						closed, err := f.receiver.ReconcileSessionInbox(ctx, closeReq, f.dest)
+						if err != nil || closed.FinishedAt == nil || closed.Reason != "coordinator_handoff" ||
+							closed.Delivery.State != "handled" || closed.Delivery.Result == nil || *closed.Delivery.Result != *result.Handoff {
+							t.Fatalf("reconcile stopped coordinator (%s): %+v %v", reason, closed, err)
+						}
+					}
+					_, err := f.receiver.ReconcileSessionInbox(ctx, SessionInboxReconcile{RequestID: uuid.NewString(), Session: sessionRef(root), AttemptID: attempt.ID, Reason: "cancel_confirmed"}, f.dest)
+					requireCode(t, err, "VERSION_CONFLICT")
+				}
 
 				reply := nextFixture(t, requesterView, f.dest)
 				if reply.Event.EventID != result.ReplyEventID || reply.Event.Kind != "response" ||
@@ -181,10 +251,10 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 				t.Fatalf("request settlement: %+v %v", status, err)
 			}
 			settled := status.Deliveries[0]
-			if tc.name == "causal_response_and_replay" && (settled.Result == nil || *settled.Result != *result.Handoff) {
+			if success && (settled.Result == nil || *settled.Result != *result.Handoff) {
 				t.Fatalf("settlement lacks handoff result: %+v", settled)
 			}
-			if tc.name != "causal_response_and_replay" && settled.Result != nil {
+			if !success && settled.Result != nil {
 				t.Fatalf("refused handoff attached a result: %+v", settled)
 			}
 		})

@@ -418,9 +418,16 @@ cairn ledger get --token-file TOKEN --agent-id AGENT_UUID --execution-id EXEC_UU
 When the outgoing coordinator answers its only leased request by handing off
 the root, pass that request's `--delivery-id` and `--lease` to `cairn ledger
 handoff`. A performed handoff handles the delivery and replies with the
-handoff record in one operation. Another active lease or an unfinished host
-attempt still blocks the handoff. Preserve the request UUID and arguments
-when retrying an uncertain result.
+handoff record in one operation. It also closes the outgoing session's
+ordinary native attempt for that exact live delivery and lease. Another
+active lease, any unfinished wake attempt, and all other unfinished native
+attempts (including batch, digest and organic) still block the handoff.
+Preserve the request UUID and arguments when retrying an uncertain result.
+
+For a native request, run `jq '{delivery_id, lease_id}' "$INBOX_CONTEXT"`
+with the context path from the issued inbox command. For a compact request,
+append `| jq '.context | {delivery_id, lease_id}'` to the issued
+`cairn-inbox inspect HANDLE` command.
 
 A role address must name the same campaign as the ledger. For an authorized
 request to another team, check the current recipient and use its direct

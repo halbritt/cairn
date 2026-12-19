@@ -534,10 +534,18 @@ func (s *Store) ReconcileSessionInbox(ctx context.Context, req SessionInboxRecon
 			return attempt, err
 		}
 		if attempt.FinishedAt != nil {
-			if attempt.Reason != req.Reason {
-				return attempt, failure("VERSION_CONFLICT", "native inbox attempt already closed with a different reason")
+			if attempt.Reason == req.Reason {
+				return attempt, nil
 			}
-			return attempt, nil
+			// Handoff settles the delivery and stops its session in the same
+			// transaction. The host may report the turn or process end later.
+			if attempt.Reason == coordinatorHandoffAttemptReason && attempt.Delivery.State == "handled" {
+				switch req.Reason {
+				case "delivery_completed", "turn_ended", "process_exited":
+					return attempt, nil
+				}
+			}
+			return attempt, failure("VERSION_CONFLICT", "native inbox attempt already closed with a different reason")
 		}
 		settled, err := settleNativeCleanup(ctx, tx, s, attempt, req.RequestID, req.Reason)
 		if err != nil {

@@ -295,6 +295,20 @@ func (f *stage2CompactFixture) save(t *testing.T) {
 	stage2WriteValue(t, f.p, f.statePath, f.state)
 	stage2WriteValue(t, f.p, f.contextPath, f.native)
 }
+
+func TestCompactRequestInspectorExposesHandoffLease(t *testing.T) {
+	f := stage2Compact(t)
+	f.delivery.Get("event").Set("kind", value.Text("request"))
+	f.native.Set("kind", value.Text("request"))
+	f.save(t)
+	code, result, stderr := stage2CLIResult(t, f.c, "inbox", "compact", "inspect", "abcdef0123456789")
+	context := result.Get("context")
+	if code != 0 || stderr != "" || !value.SameText(context.Get("delivery_id"), stage2Delivery) ||
+		!nativeEqual(context.Get("lease_id"), f.delivery.Get("lease_id")) || !value.Truth(context.Get("lease_id")) {
+		t.Fatalf("request inspector did not expose its delivery and lease: code=%d stderr=%q", code, stderr)
+	}
+}
+
 func TestStage2CompactReadAndFences(t *testing.T) {
 	f := stage2Compact(t)
 	code, result, stderr := stage2CLIResult(t, f.c, "inbox", "compact", "read", "abcdef0123456789")

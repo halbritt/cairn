@@ -647,6 +647,9 @@ func (c *CLI) handleHookWithLock(ctx context.Context, config, event, observation
 	if err := c.ensureHookAgentSession(ctx, ns, config, observation, process, wakeVal, sameProc); err != nil {
 		return nil, err
 	}
+	if value.Truth(state.Get("retired")) && value.Truth(state.Get("agent").Get("stopped")) {
+		return value.Mapping(), nil
+	}
 	return c.handleHookPostSession(ctx, ns, config, event, observation, wakeVal, hookConfigPath, bridgeDeadline, reports, !hadAgent, errOut)
 }
 
@@ -779,8 +782,29 @@ func (c *CLI) resumeStaleHookSession(ctx context.Context, ns *NativeSession, con
 	if agents := page.Get("agents"); agents != nil && agents.Kind == value.Array && len(agents.Items) > 0 {
 		current = agents.Items[0]
 	}
-	if current == nil || current.Kind != value.Object || !nativeEqual(current.Get("execution_id"), state.Get("agent").Get("execution_id")) || value.Truth(current.Get("stopped")) {
+	if current == nil || current.Kind != value.Object || !nativeEqual(current.Get("execution_id"), state.Get("agent").Get("execution_id")) {
 		return staleErr
+	}
+	if value.Truth(current.Get("stopped")) {
+		if !value.SameText(observation.Get("phase"), "idle") || !nativeEqual(current.Get("agent_id"), state.Get("agent").Get("agent_id")) {
+			return staleErr
+		}
+		if !value.Truth(state.Get("retired")) || value.Truth(ns.Intent()) {
+			released, err := c.releaseStoppedRequest(ctx, ns)
+			if err != nil {
+				return err
+			}
+			if !released {
+				return staleErr
+			}
+		}
+		state.Set("agent", current)
+		state.Set("ending", value.Boolean(true))
+		state.Set("ending_reason", value.Text("stale_session"))
+		state.Set("retired", value.Boolean(true))
+		clearDeliveredLatch(state)
+		nativePop(state, idleDeliveryCallback)
+		return ns.Save()
 	}
 	if value.Truth(state.Get("inbox_intent")) {
 		if !value.SameText(observation.Get("phase"), "idle") {
@@ -811,6 +835,34 @@ func (c *CLI) resumeStaleHookSession(ctx context.Context, ns *NativeSession, con
 	}
 	state.Set("agent", agent)
 	return ns.Save()
+}
+
+// A coordinator can stop itself as part of handling its request. Confirm that
+// completion before retiring local state, without claiming or ending any work.
+func (c *CLI) releaseStoppedRequest(ctx context.Context, ns *NativeSession) (bool, error) {
+	intent, attempt := ns.Intent(), ns.Attempt()
+	if !value.Truth(intent.Get("request_id")) || !nativeEqual(intent.Get("request_id"), attempt.Get("attempt_id")) ||
+		!value.SameText(attempt.Get("delivery").Get("event").Get("kind"), "request") ||
+		!value.SameText(attempt.Get("admission_kind"), "ordinary") || value.Truth(attempt.Get("batch_root")) ||
+		value.Truth(attempt.Get("organic_root")) || value.Truth(attempt.Get("cancel")) {
+		return false, nil
+	}
+	state := ns.Record
+	ref, err := c.sessionRef(state.Get("agent"))
+	if err != nil || !nativeEqual(ref, intent.Get("session")) || !nativeEqual(ref, attempt.Get("session")) {
+		return false, err
+	}
+	if value.Truth(state.Get("batch_advance_intent")) || value.Truth(state.Get("organic_claim_intent")) || value.Truth(state.Get("organic_advance_intent")) {
+		return false, nil
+	}
+	if close := state.Get("inbox_close"); value.Truth(close) && !value.SameText(close.Get("reason"), "delivery_completed") {
+		return false, nil
+	}
+	absent, err := c.attemptCommandsAbsent(ns.Config, attempt)
+	if err != nil || !absent {
+		return false, err
+	}
+	return ns.Release(ctx, "delivery_completed", false)
 }
 
 func cloneObjectOrEmpty(v *value.Value, field string) (*value.Value, error) {
