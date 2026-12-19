@@ -190,6 +190,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--dry-run", action="store_true")
     p_sync.set_defaults(func=cmd_sync_cairn)
 
+    from .cairn_staff import command as staff_command
+
+    p_staff = sub.add_parser("staff", help="Propose a quota-aware subscription team without launching it.")
+    p_staff.add_argument("--policy", type=Path, required=True, help="Current qualified seats and budget estimates.")
+    p_staff.add_argument("--token-file", type=Path, required=True, help="The current Cairn session profile.")
+    p_staff.add_argument("--session", required=True, help="Current agent UUID and execution UUID, separated by a colon.")
+    p_staff.add_argument("--expect", type=Path, help="Recheck a previous proposal. Reject any roster or snapshot change.")
+    p_staff.set_defaults(func=staff_command)
+
     p_show = sub.add_parser("show", help="Display the latest saved ranking report.")
     p_show.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     p_show.add_argument("--role", choices=("all", "workers", "leads", "reviewers"), default="all")

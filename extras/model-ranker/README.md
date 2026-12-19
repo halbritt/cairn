@@ -21,6 +21,12 @@ Coding Agent Index benchmarks, ranks models by role, and optionally syncs
 Subscription-only: never reads credentials and never queries OpenRouter or paid
 API fallbacks.
 
+## Subscription staffing
+
+Use [the staffing guide](STAFFING.md) to check the synced order against live
+quota, reservations and approved subscription launchers. The `staff` command
+proposes a complete team and can recheck it before a campaign start.
+
 ## Install
 
 ```sh
