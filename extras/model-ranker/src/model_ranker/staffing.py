@@ -1,12 +1,14 @@
 """Pure subscription staffing decisions over caller-supplied snapshots.
 
-Roles are ordered by policy priority. Within each role the synced model order
-wins, with slot ID breaking ties. Quota values are integer units per pool;
+Teams minimize the worst synced model rank and then the total rank.
+Remaining ties favor minimum pool headroom in jobs, then the lexicographic
+(slot, harness, account, model) sequence in role-name order. Quota values are integer units per pool;
 callers normalize provider limits and demand before calling this module.
 """
 
 from collections import Counter
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Iterable, Mapping
 
 
@@ -35,6 +37,7 @@ class Candidate:
     available: bool
     # Canonical model identity for cross-model checks, including aliases.
     model_family: str
+    group: str | None = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,7 @@ class Quota:
     observed_at: int
     resets_at: int
     remaining: int
+    job_cost: int
     headroom: int = 0
     recovery_reserve: int = 0
     review_reserve: int = 0
@@ -60,6 +64,10 @@ class Decision:
     admission: tuple[tuple[str, Candidate], ...] = ()
     refusal: str | None = None
     skipped: tuple[Skip, ...] = ()
+
+
+def _identity(candidate: Candidate) -> tuple[str, str, str, str]:
+    return candidate.slot, candidate.harness, candidate.account, candidate.model
 
 
 def _ineligible(role: Role, candidate: Candidate) -> str | None:
@@ -86,6 +94,7 @@ def preview(
     now: int,
     max_age: int,
     distinct_models: Iterable[tuple[str, str]],
+    max_concurrent: Mapping[str, int],
 ) -> Decision:
     """Select a whole team, or refuse without returning any assignment.
 
@@ -93,7 +102,7 @@ def preview(
     successful observation can establish post-reset capacity. Callers supply
     every review independence constraint and the complete eligible inventory.
     """
-    roles = tuple(roles)
+    roles = tuple(sorted(roles, key=lambda role: role.name))
     candidates = tuple(candidates)
     distinct_models = tuple(distinct_models)
     names = {role.name for role in roles}
@@ -106,13 +115,13 @@ def preview(
         return Decision(refusal="duplicate candidate identity")
 
     options = {}
+    ranks = {}
     skipped = []
     pools = set()
     for role in roles:
         rank = {model: i for i, model in enumerate(role.preferred_models)}
-        ordered = sorted(candidates, key=lambda c: (
-            rank.get(c.model, len(rank)), c.slot, c.harness, c.account, c.model,
-        ))
+        ranks[role.name] = rank
+        ordered = sorted(candidates, key=_identity)
         eligible = []
         for candidate in ordered:
             reason = _ineligible(role, candidate)
@@ -126,6 +135,10 @@ def preview(
                 return Decision(refusal=f"invalid quota demand or model identity for {candidate.slot}")
             if len(dict(candidate.demand)) != len(candidate.demand):
                 return Decision(refusal=f"duplicate quota pool for {candidate.slot}")
+            if candidate.group is not None:
+                limit = max_concurrent.get(candidate.group)
+                if not candidate.group or type(limit) is not int or limit <= 0:
+                    return Decision(refusal=f"missing or invalid max_concurrent for {candidate.group!r}")
             pools.update(dict(candidate.demand))
             eligible.append(candidate)
         options[role.name] = eligible
@@ -142,47 +155,86 @@ def preview(
         reserves = (reading.headroom, reading.recovery_reserve, reading.review_reserve)
         if any(type(value) is not int or value < 0 for value in (reading.remaining, *reserves)):
             return Decision(refusal=f"invalid quota quantities for {pool}")
+        if type(reading.job_cost) is not int or reading.job_cost <= 0:
+            return Decision(refusal=f"invalid job cost for {pool}")
         capacity[pool] = max(0, reading.remaining - sum(reserves))
 
-    def choose(index, team, spent, used_slots):
-        if index == len(roles):
-            return tuple(team.items()), ()
-        role = roles[index].name
-        rejected = []
-        for candidate in options[role]:
-            shortage = next((
-                pool for pool, units in candidate.demand
-                if spent[pool] + units > capacity[pool]
-            ), None)
-            conflict = any(
-                role in (left, right)
-                and (peer := team.get(right if role == left else left)) is not None
-                and peer.model_family == candidate.model_family
-                for left, right in distinct_models
-            )
-            if candidate.slot in used_slots:
-                reason = "slot already assigned"
-            elif conflict:
-                reason = "cross-model review constraint"
-            elif shortage is not None:
-                reason = f"insufficient quota after reserves in {shortage}"
-            else:
-                result = choose(
-                    index + 1, {**team, role: candidate},
-                    spent + Counter(dict(candidate.demand)), used_slots | {candidate.slot},
-                )
-                if result is not None:
-                    admission, later_skips = result
-                    return admission, (*rejected, *later_skips)
-                reason = "choice prevents whole-team admission"
-            rejected.append(Skip(role, candidate, reason))
+    best_score = None
+    best_team = ()
+    best_with_candidate = {}
+
+    def rank_for(role, candidate):
+        rank = ranks[role]
+        return rank.get(candidate.model, len(rank))
+
+    def blocked(role, candidate, team, spent, slots, groups):
+        if candidate.slot in slots:
+            return "slot already assigned"
+        if candidate.group is not None and groups[candidate.group] >= max_concurrent[candidate.group]:
+            return f"launcher group {candidate.group} at max_concurrent"
+        for pool, units in candidate.demand:
+            if spent[pool] + units > capacity[pool]:
+                return f"insufficient quota after reserves in {pool}"
+        for left, right in distinct_models:
+            if role in (left, right):
+                peer = team.get(right if role == left else left)
+                if peer is not None and peer.model_family == candidate.model_family:
+                    return "cross-model review constraint"
         return None
 
-    result = choose(0, {}, Counter(), set())
-    if result is None:
+    def search(index, team, spent, slots, groups):
+        nonlocal best_score, best_team
+        if index == len(roles):
+            team_ranks = [rank_for(role, candidate) for role, candidate in team.items()]
+            headroom = min(
+                Fraction(capacity[pool] - used, quotas[pool].job_cost)
+                for pool, used in spent.items()
+            )
+            score = (max(team_ranks), sum(team_ranks), -headroom,
+                     tuple(_identity(candidate) for candidate in team.values()))
+            if best_score is None or score < best_score:
+                best_score, best_team = score, tuple(team.items())
+            for entry in team.items():
+                if entry not in best_with_candidate or score < best_with_candidate[entry]:
+                    best_with_candidate[entry] = score
+            return
+        role = roles[index].name
+        for candidate in options[role]:
+            if blocked(role, candidate, team, spent, slots, groups):
+                continue
+            next_groups = groups.copy()
+            if candidate.group is not None:
+                next_groups[candidate.group] += 1
+            search(index + 1, {**team, role: candidate},
+                   spent + Counter(dict(candidate.demand)), slots | {candidate.slot}, next_groups)
+
+    search(0, {}, Counter(), set(), Counter())
+    if best_score is None:
         return Decision(refusal="no feasible whole team", skipped=tuple(skipped))
-    admission, reasons = result
-    return Decision(admission=admission, skipped=(*skipped, *reasons))
+
+    for role, selected in best_team:
+        peers = {name: candidate for name, candidate in best_team if name != role}
+        spent = Counter()
+        for peer in peers.values():
+            spent.update(dict(peer.demand))
+        slots = {peer.slot for peer in peers.values()}
+        groups = Counter(peer.group for peer in peers.values() if peer.group is not None)
+        for alternative in options[role]:
+            if alternative == selected or rank_for(role, alternative) > rank_for(role, selected):
+                continue
+            alternative_score = best_with_candidate.get((role, alternative))
+            if alternative_score is None:
+                reason = blocked(role, alternative, peers, spent, slots, groups)
+                reason = reason or "choice prevents whole-team admission"
+            else:
+                reason = next(
+                    label for actual, other, label in zip(best_score, alternative_score, (
+                        "lower worst-rank team exists", "lower total-rank team exists",
+                        "team with more minimum quota headroom exists", "stable team tie-break",
+                    )) if actual != other
+                )
+            skipped.append(Skip(role, alternative, reason))
+    return Decision(admission=best_team, skipped=tuple(skipped))
 
 
 def revalidate(
@@ -194,12 +246,14 @@ def revalidate(
     now: int,
     max_age: int,
     distinct_models: Iterable[tuple[str, str]],
+    max_concurrent: Mapping[str, int],
 ) -> Decision:
     """Recompute with current dispatch inputs and refuse any changed team."""
     if expected.refusal or not expected.admission:
         return Decision(refusal="dispatch requires a successful preview")
     current = preview(
-        roles, candidates, quotas, now=now, max_age=max_age, distinct_models=distinct_models,
+        roles, candidates, quotas, now=now, max_age=max_age,
+        distinct_models=distinct_models, max_concurrent=max_concurrent,
     )
     if current.refusal:
         return current
