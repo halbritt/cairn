@@ -202,3 +202,105 @@ class StaffingTests(unittest.TestCase):
                             **{**self.inputs, "now": 106})
         self.assertIn("stale", result.refusal)
         self.assertFalse(result.admission)
+
+    def test_duplicate_ranked_models_refuse_by_role_name(self):
+        role = replace(self.build, preferred_models=("top", "alternate", "top"))
+        result = preview([role], [self.top, self.alt],
+                         {"shared": self.quota, "separate": self.quota}, **self.inputs)
+        self.assertEqual(result.refusal, "duplicate preferred model for role build")
+        self.assertFalse(result.admission)
+
+    def test_unranked_pin_does_not_mask_worst_rank_of_other_roles(self):
+        roles = [
+            Role("build", ("b0", "b1", "b2")),
+            Role("review", ("r0", "r1", "r2", "r3")),
+            Role("document", ("d0", "d1", "d2", "d3", "d4"), model="unranked_doc"),
+        ]
+        b0 = candidate("b0", "contended", "pool")
+        b2 = candidate("b2", "build", "pool")
+        r2 = candidate("r2", "contended", "pool")
+        r3 = candidate("r3", "review", "pool")
+        pinned = replace(candidate("unranked_doc", "doc", "pool"),
+                         authorized_roles=frozenset({"document"}))
+        result = preview(roles, [b0, b2, r2, r3, pinned],
+                         {"pool": replace(self.quota, remaining=30)}, **self.inputs)
+        self.assertEqual(dict(result.admission), {"build": b2, "review": r2, "document": pinned})
+
+    def test_no_feasible_team_explains_each_eligible_candidate(self):
+        build = replace(self.top, demand=(("shared", 5),))
+        review = replace(candidate("reviewer", "r", "shared"), model_family=build.model_family)
+        other_seat = replace(review, slot="r2")
+        reviewer = Role("review", ("reviewer",))
+        full = {"shared": replace(self.quota, remaining=30)}
+        empty = {"shared": replace(self.quota, remaining=0)}
+        cases = [
+            ([self.build], [build], empty, {}, "insufficient quota"),
+            ([self.build, reviewer], [build, review], full,
+             {"distinct_models": (("build", "review"),)}, "cross-model review"),
+            ([self.build, reviewer],
+             [replace(entry, group="single") for entry in (build, review, other_seat)],
+             full, {"max_concurrent": {"single": 1}}, "max_concurrent"),
+        ]
+        for roles, entries, quotas, extra, explanation in cases:
+            with self.subTest(explanation=explanation):
+                result = preview(roles, entries, quotas, **{**self.inputs, **extra})
+                self.assertEqual(result.refusal, "no feasible whole team")
+                self.assertEqual({skip.candidate for skip in result.skipped}, set(entries))
+                self.assertTrue(any(explanation in skip.reason for skip in result.skipped))
+
+    def test_pass_over_explains_standalone_quota_before_slot_conflict(self):
+        high = replace(self.top, slot="r", demand=(("empty", 5),))
+        reviewer = candidate("reviewer", "r", "shared")
+        quotas = {"empty": replace(self.quota, remaining=0),
+                  "shared": self.quota, "separate": self.quota}
+        result = preview([self.build, Role("review", ("reviewer",))],
+                         [high, self.alt, reviewer], quotas, **self.inputs)
+        self.assertEqual(dict(result.admission)["build"], self.alt)
+        self.assertEqual(next(skip.reason for skip in result.skipped
+                              if skip.role == "build" and skip.candidate == high),
+                         "insufficient quota after reserves in empty")
+
+    def test_wrong_typed_fields_refuse_in_preview_and_dispatch(self):
+        roles = [self.build]
+        quotas = {"shared": self.quota}
+        expected = preview(roles, [self.top], quotas, **self.inputs)
+        for field, value in (("observed_at", None), ("resets_at", True), ("ok", "false")):
+            with self.subTest(field=field):
+                invalid = {"shared": replace(self.quota, **{field: value})}
+                self.assertIn("shared", preview(roles, [self.top], invalid, **self.inputs).refusal)
+                dispatch = revalidate(expected, roles, [self.top], invalid, **self.inputs)
+                self.assertIn("shared", dispatch.refusal)
+        for field, value in (("now", None), ("max_age", True)):
+            with self.subTest(field=field):
+                inputs = {**self.inputs, field: value}
+                self.assertIn("freshness", preview(roles, [self.top], quotas, **inputs).refusal)
+                self.assertIn("freshness", revalidate(expected, roles, [self.top], quotas,
+                                                      **inputs).refusal)
+        malformed = [replace(self.top, available="false")]
+        self.assertIn("slot b", preview(roles, malformed, quotas, **self.inputs).refusal)
+        self.assertIn("slot b", revalidate(expected, roles, malformed, quotas,
+                                           **self.inputs).refusal)
+
+    def test_subscription_route_forms_and_case_insensitive_review_identity(self):
+        qualified = replace(self.top, route="subscription:codex", model_family="Model")
+        roles = [self.build, Role("review", ("reviewer",))]
+        lower = replace(candidate("reviewer", "review", "shared"), model_family="model")
+        quotas = {"shared": replace(self.quota, remaining=30), "separate": self.quota}
+        inputs = {**self.inputs, "distinct_models": (("build", "review"),)}
+        result = preview(roles, [qualified, self.alt, lower], quotas, **inputs)
+        self.assertEqual(dict(result.admission)["build"], self.alt)
+        valid = replace(lower, model_family="different")
+        result = preview(roles, [qualified, self.alt, valid], quotas, **inputs)
+        self.assertEqual(dict(result.admission)["build"], qualified)
+        for placeholder in ("UNKNOWN", "auto", "default", "unspecified", "none", "n-a"):
+            with self.subTest(placeholder=placeholder):
+                unknown = replace(lower, model_family=placeholder)
+                result = preview(roles, [qualified, unknown], quotas, **inputs)
+                self.assertFalse(result.admission)
+                self.assertIn("model identity unknown for cross-model review",
+                              [skip.reason for skip in result.skipped])
+        for route in ("subscription:", "subscription: ", "api:codex", "openrouter"):
+            with self.subTest(route=route):
+                result = preview([self.build], [replace(qualified, route=route)],
+                                 quotas, **self.inputs)
+                self.assertFalse(result.admission)

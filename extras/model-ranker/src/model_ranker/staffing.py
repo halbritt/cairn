@@ -2,7 +2,8 @@
 
 Teams minimize the worst synced model rank and then the total rank.
 Remaining ties favor minimum pool headroom in jobs, then the lexicographic
-(slot, harness, account, model) sequence in role-name order. Quota values are integer units per pool;
+(slot, harness, account, model) sequence in role-name order. Hard-pinned
+unranked roles contribute no rank. Quota values are integer units per pool;
 callers normalize provider limits and demand before calling this module.
 """
 
@@ -71,7 +72,11 @@ def _identity(candidate: Candidate) -> tuple[str, str, str, str]:
 
 
 def _ineligible(role: Role, candidate: Candidate) -> str | None:
-    if candidate.route != "subscription" or role.name not in candidate.authorized_roles:
+    route = candidate.route
+    subscription = route == "subscription" or (
+        route.startswith("subscription:") and bool(route.removeprefix("subscription:").strip())
+    )
+    if not subscription or role.name not in candidate.authorized_roles:
         return "subscription route is not authorized"
     if not candidate.available:
         return "slot unavailable"
@@ -106,10 +111,16 @@ def preview(
     candidates = tuple(candidates)
     distinct_models = tuple(distinct_models)
     names = {role.name for role in roles}
-    if not roles or len(names) != len(roles) or max_age <= 0:
+    if type(now) is not int or type(max_age) is not int or max_age <= 0:
+        return Decision(refusal="invalid now or max_age in freshness policy")
+    if not roles or len(names) != len(roles):
         return Decision(refusal="invalid role or freshness policy")
     if any(left == right or not {left, right} <= names for left, right in distinct_models):
         return Decision(refusal="invalid cross-model review constraint")
+    review_roles = {name for pair in distinct_models for name in pair}
+    for candidate in sorted(candidates, key=_identity):
+        if type(candidate.available) is not bool:
+            return Decision(refusal=f"invalid availability for slot {candidate.slot}")
     identities = {(c.slot, c.harness, c.account, c.model) for c in candidates}
     if len(identities) != len(candidates):
         return Decision(refusal="duplicate candidate identity")
@@ -120,6 +131,8 @@ def preview(
     pools = set()
     for role in roles:
         rank = {model: i for i, model in enumerate(role.preferred_models)}
+        if len(rank) != len(role.preferred_models):
+            return Decision(refusal=f"duplicate preferred model for role {role.name}")
         ranks[role.name] = rank
         ordered = sorted(candidates, key=_identity)
         eligible = []
@@ -127,6 +140,11 @@ def preview(
             reason = _ineligible(role, candidate)
             if reason:
                 skipped.append(Skip(role.name, candidate, reason))
+                continue
+            if role.name in review_roles and candidate.model_family.casefold() in {
+                "", "unknown", "auto", "default", "unspecified", "none", "n-a",
+            }:
+                skipped.append(Skip(role.name, candidate, "model identity unknown for cross-model review"))
                 continue
             if not candidate.demand or not candidate.model_family or any(
                 not pool or type(units) is not int or units <= 0
@@ -148,6 +166,9 @@ def preview(
         reading = quotas.get(pool)
         if reading is None:
             return Decision(refusal=f"missing quota reading for {pool}")
+        if (type(reading.ok) is not bool or type(reading.observed_at) is not int
+                or type(reading.resets_at) is not int):
+            return Decision(refusal=f"invalid quota reading fields for {pool}")
         if not reading.ok:
             return Decision(refusal=f"failed quota reading for {pool}")
         if not now - max_age <= reading.observed_at <= now < reading.resets_at:
@@ -162,12 +183,21 @@ def preview(
     best_score = None
     best_team = ()
     best_with_candidate = {}
+    observed_blocks = {}
 
     def rank_for(role, candidate):
-        rank = ranks[role]
-        return rank.get(candidate.model, len(rank))
+        return ranks[role].get(candidate.model)
+
+    def insufficient_alone(candidate):
+        for pool, units in candidate.demand:
+            if units > capacity[pool]:
+                return f"insufficient quota after reserves in {pool}"
+        return None
 
     def blocked(role, candidate, team, spent, slots, groups):
+        shortage = insufficient_alone(candidate)
+        if shortage:
+            return shortage
         if candidate.slot in slots:
             return "slot already assigned"
         if candidate.group is not None and groups[candidate.group] >= max_concurrent[candidate.group]:
@@ -178,19 +208,22 @@ def preview(
         for left, right in distinct_models:
             if role in (left, right):
                 peer = team.get(right if role == left else left)
-                if peer is not None and peer.model_family == candidate.model_family:
+                if peer is not None and peer.model_family.casefold() == candidate.model_family.casefold():
                     return "cross-model review constraint"
         return None
 
     def search(index, team, spent, slots, groups):
         nonlocal best_score, best_team
         if index == len(roles):
-            team_ranks = [rank_for(role, candidate) for role, candidate in team.items()]
+            team_ranks = [
+                rank for role, candidate in team.items()
+                if (rank := rank_for(role, candidate)) is not None
+            ]
             headroom = min(
                 Fraction(capacity[pool] - used, quotas[pool].job_cost)
                 for pool, used in spent.items()
             )
-            score = (max(team_ranks), sum(team_ranks), -headroom,
+            score = (max(team_ranks, default=0), sum(team_ranks), -headroom,
                      tuple(_identity(candidate) for candidate in team.values()))
             if best_score is None or score < best_score:
                 best_score, best_team = score, tuple(team.items())
@@ -200,7 +233,9 @@ def preview(
             return
         role = roles[index].name
         for candidate in options[role]:
-            if blocked(role, candidate, team, spent, slots, groups):
+            reason = blocked(role, candidate, team, spent, slots, groups)
+            if reason:
+                observed_blocks.setdefault((role, candidate), set()).add(reason)
                 continue
             next_groups = groups.copy()
             if candidate.group is not None:
@@ -210,6 +245,13 @@ def preview(
 
     search(0, {}, Counter(), set(), Counter())
     if best_score is None:
+        for role in roles:
+            for candidate in options[role.name]:
+                blockers = observed_blocks.get((role.name, candidate), ())
+                reason = insufficient_alone(candidate) or (
+                    "; ".join(sorted(blockers)) if blockers else "choice prevents whole-team admission"
+                )
+                skipped.append(Skip(role.name, candidate, reason))
         return Decision(refusal="no feasible whole team", skipped=tuple(skipped))
 
     for role, selected in best_team:
@@ -220,7 +262,9 @@ def preview(
         slots = {peer.slot for peer in peers.values()}
         groups = Counter(peer.group for peer in peers.values() if peer.group is not None)
         for alternative in options[role]:
-            if alternative == selected or rank_for(role, alternative) > rank_for(role, selected):
+            alternative_rank = rank_for(role, alternative)
+            selected_rank = rank_for(role, selected)
+            if alternative == selected or (alternative_rank or 0) > (selected_rank or 0):
                 continue
             alternative_score = best_with_candidate.get((role, alternative))
             if alternative_score is None:
