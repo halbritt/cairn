@@ -206,6 +206,72 @@ func TestCoordinatorHandoffNoticeAdmissionAttribution(t *testing.T) {
 	}
 }
 
+func TestCoordinatorHandoffNoticeOwnerPublicationLimit(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	root := f.register(nativeAgent{Binding: "handoff-root"})
+	requester := f.register(nativeAgent{Binding: "handoff-requester"})
+	rootView := f.view(sessionRef(root))
+	successor := sessionRef(requester)
+	requesterView := f.view(successor)
+	const campaign = "owner-limit"
+	if _, err := rootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, RootAgent: root.Inbox, Sensitivity: "shareable",
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both sessions share a profile. The request spends its only publication.
+	enablePublicEnforcePolicy(t, f.operator(), f.repo, func(l *EventAdmissionLimits) {
+		l.OwnerPublications = EventAdmissionRate{PerSecond: 1, Burst: 1}
+	})
+	event, err := requesterView.PublishEvent(ctx, PublishEventRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Kind: "request",
+		Ref:         RecordVersionRef{RecordID: f.source.RecordID, Version: f.source.Version},
+		Destination: EventDestination{Type: "agent", Name: root.Inbox},
+	}, f.dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Prevent refill even on a slow test host.
+	f.exec(`UPDATE cairn.agent_event_rate_bucket SET refill_at=clock_timestamp()+interval '1 hour'
+		WHERE repo=$1 AND identity_kind='owner' AND identity=$2 AND unit='publication'`, f.repo, root.ProfileOwner)
+	before := admissionBuckets(t, f.receiver, f.repo)
+	req := HandoffCampaignCoordinatorRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Successor: &successor,
+	}
+	refused, err := rootView.HandoffCampaignCoordinator(ctx, req, f.dest)
+	requireAdmissionDimension(t, err, "owner_publications")
+	if refused.Performed || refused.NoticeEventID != "" || !sameAdmissionBuckets(before, admissionBuckets(t, f.receiver, f.repo)) {
+		t.Fatalf("refused handoff performed or changed rate buckets: %+v", refused)
+	}
+
+	// The original root can still claim the request. Its reserved reply gives
+	// the successor the handoff record without a second publication.
+	delivery := nextFixture(t, rootView, f.dest)
+	if delivery.Event.EventID != event.EventID {
+		t.Fatalf("expected original request %s, got %s", event.EventID, delivery.Event.EventID)
+	}
+	req.RequestID = uuid.NewString()
+	req.DeliveryID, req.LeaseID = delivery.DeliveryID, delivery.LeaseID
+	result, err := rootView.HandoffCampaignCoordinator(ctx, req, f.dest)
+	if err != nil || !result.Performed || !result.FromSessionStopped || result.ToPrincipal != requester.Inbox ||
+		result.Handoff == nil || result.ReplyEventID == "" || result.NoticeEventID != "" {
+		t.Fatalf("handoff via reserved reply: %+v %v", result, err)
+	}
+	reply := nextFixture(t, requesterView, f.dest)
+	if reply.Event.Kind != "response" || reply.Event.EventID != result.ReplyEventID ||
+		reply.Event.CausationID != event.EventID || reply.Event.Ref != *result.Handoff {
+		t.Fatalf("unexpected handoff reply: %+v", reply.Event)
+	}
+	if extra, err := requesterView.NextEvent(ctx, NextEventRequest{}, f.dest); err != nil || extra.Delivery != nil {
+		t.Fatalf("unexpected delivery after reply: %+v %v", extra, err)
+	}
+	if after := admissionBuckets(t, f.receiver, f.repo); !sameAdmissionBuckets(before, after) {
+		t.Fatalf("reserved reply changed rate buckets: before %+v, after %+v", before, after)
+	}
+}
+
 func TestCoordinatorHandoffNoticeAdmissionRefusalRollsBack(t *testing.T) {
 	ctx := context.Background()
 	f := newNativeFixture(t)
