@@ -153,19 +153,33 @@ func TestCampaignSuccessorBriefingAfterTwoTransfers(t *testing.T) {
 	// coordinator tenure. It too will be transferred and readable by the final root.
 	preTenure := publishIntermediate("pre-tenure-reply")
 
-	handoff := func(from, to AgentInstance, moved int) {
+	handoff := func(from, to AgentInstance, wantEventIDs ...string) string {
 		t.Helper()
 		ref := sessionRef(to)
 		result, err := f.view(sessionRef(from)).HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
 			RequestID: uuid.NewString(), Campaign: campaign, Successor: &ref,
 		}, f.dest)
-		if err != nil || !result.Performed || result.TransferredDeliveries != moved {
+		if err != nil || !result.Performed || result.TransferredDeliveries != len(wantEventIDs) ||
+			result.MovedDeliveries == nil || result.MovedDeliveriesOmitted != 0 || result.NoticeEventID == "" {
 			t.Fatalf("handoff: %+v %v", result, err)
 		}
+		gotEventIDs := make([]string, 0, len(*result.MovedDeliveries))
+		for _, moved := range *result.MovedDeliveries {
+			gotEventIDs = append(gotEventIDs, moved.EventID)
+		}
+		if slices.Contains(gotEventIDs, result.NoticeEventID) {
+			t.Fatalf("handoff to %s counted its own notice %s as moved", to.Inbox, result.NoticeEventID)
+		}
+		slices.Sort(gotEventIDs)
+		slices.Sort(wantEventIDs)
+		if !slices.Equal(gotEventIDs, wantEventIDs) {
+			t.Fatalf("handoff to %s moved events %v, want %v", to.Inbox, gotEventIDs, wantEventIDs)
+		}
+		return result.NoticeEventID
 	}
-	handoff(root, second, 1)
+	firstNoticeID := handoff(root, second, grouped.Event.EventID)
 	intermediateReply := publishIntermediate("valid-intermediate-reply")
-	handoff(second, third, 3)
+	handoff(second, third, grouped.Event.EventID, preTenure.Event.EventID, intermediateReply.Event.EventID, firstNoticeID)
 
 	req := CampaignSuccessorBriefingRequest{Campaign: campaign}
 	_, err = workerView.CampaignSuccessorBriefing(ctx, req, f.dest)
@@ -216,10 +230,10 @@ func TestCampaignSuccessorBriefingAfterTwoTransfers(t *testing.T) {
 		t.Fatalf("recorded group reply did not follow the transferred delivery: %+v %+v", resolvedReply, resolvedReply.Request)
 	}
 
-	for _, sentReply := range []CampaignSendResult{preTenure, intermediateReply} {
-		status, err := thirdView.AgentEventStatus(ctx, EventStatusRequest{EventID: sentReply.Event.EventID}, f.dest)
+	for _, eventID := range []string{preTenure.Event.EventID, intermediateReply.Event.EventID, firstNoticeID} {
+		status, err := thirdView.AgentEventStatus(ctx, EventStatusRequest{EventID: eventID}, f.dest)
 		if err != nil || len(status.Deliveries) != 1 || status.Deliveries[0].Consumer != third.Inbox {
-			t.Fatalf("intermediate reply did not transfer into the final inbox: %+v %v", status, err)
+			t.Fatalf("event %s did not transfer into the final inbox exactly once: %+v %v", eventID, status, err)
 		}
 	}
 	ordinaryItem := page.Items[5]
