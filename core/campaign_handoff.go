@@ -1046,9 +1046,6 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 	var fromExecUUID *string
 	if predPtr != nil {
 		fromExecUUID = &predPtr.ExecutionID
-		if _, err = tx.Exec(ctx, `UPDATE cairn.agent_session SET stopped=true, expires_at=clock_timestamp(), context_revision=context_revision+1 WHERE agent_id=$1`, predPtr.AgentID); err != nil {
-			return empty, err
-		}
 	}
 	if err = syncCampaignAgentSummariesTx(ctx, tx, updatedCamp, updatedItems); err != nil {
 		return empty, err
@@ -1070,7 +1067,9 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 				activeItems++
 			}
 		}
-		notice, err := s.normalizePublication(PublishEventRequest{
+		publisher := *s
+		publisher.session = callerSession
+		notice, err := publisher.normalizePublication(PublishEventRequest{
 			Repo: req.Repo, Kind: "notice", Action: "review", Ref: hRef,
 			Destination:  EventDestination{Type: "agent", Name: updatedCamp.RoleAddress},
 			NoticePolicy: &NoticeWakePolicyRequest{Version: 1, Urgency: "urgent"},
@@ -1082,11 +1081,18 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 		}
 		// The fixed notice addresses only the newly bound root. A local
 		// transfer can count local work even if the handoff record is shared.
-		event, err := s.publishEventInternalTx(ctx, tx, notice, dest, "", true, eventPublicationChecks{localOnly: toVis == "local"})
+		event, err := publisher.publishEventInternalTx(ctx, tx, notice, dest, "", true, eventPublicationChecks{localOnly: toVis == "local"})
 		if err != nil {
 			return empty, err
 		}
 		noticeEventID = event.EventID
+	}
+	// Notice admission validates the outgoing execution to find its
+	// registration owner. Stop the session after publication, before commit.
+	if predPtr != nil {
+		if _, err = tx.Exec(ctx, `UPDATE cairn.agent_session SET stopped=true, expires_at=clock_timestamp(), context_revision=context_revision+1 WHERE agent_id=$1`, predPtr.AgentID); err != nil {
+			return empty, err
+		}
 	}
 	return CoordinatorHandoffResult{
 		Performed:                true,

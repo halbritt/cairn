@@ -159,14 +159,14 @@ func TestOverLengthRefusalsStateByteCounts(t *testing.T) {
 		_, err := s.HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
 			RequestID: uuid.NewString(), Repo: repo, Campaign: "overlength",
 			Successor: &AgentSessionRef{AgentID: uuid.NewString(), ExecutionID: uuid.NewString()},
-			Note:      strings.Repeat("a", 8193),
+			Note:      strings.Repeat("a", 8191) + "é",
 		}, dest)
 		requireRefusal(t, err, "BUDGET_REFUSED", "8193", "8192")
 	})
 
 	t.Run("constraint close_reason", func(t *testing.T) {
 		req := ledger("constraint", "rule-1")
-		reason := strings.Repeat("a", 281)
+		reason := strings.Repeat("a", 279) + "é"
 		req.CloseReason = &reason
 		_, err := s.SetCampaignLedgerItem(ctx, req, dest)
 		requireRefusal(t, err, "BUDGET_REFUSED", "close_reason", "281", "280")
