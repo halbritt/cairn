@@ -426,6 +426,9 @@ ordinary native attempt for that exact live delivery and lease. Another
 active lease, any unfinished wake attempt, and all other unfinished native
 attempts (including batch, digest and organic) still block the handoff.
 Preserve the request UUID and arguments when retrying an uncertain result.
+A performed handoff sends the successor a notice with the handoff record unless
+the successor already receives that record in a reply from the same handoff.
+If published, the notice has its own `notice_event_id` in the receipt.
 The receipt lists the deliveries that moved to the successor
 (`moved_deliveries`, at most 50, with a count of the rest) and sets
 `from_session_stopped` when the outgoing session was stopped. `cairn ledger

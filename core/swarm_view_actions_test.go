@@ -359,7 +359,7 @@ func TestSwarmActionSendRejectsCrossCampaignHandoff(t *testing.T) {
 		NewSession: &NewCoordinatorSessionSpec{Binding: "action-former-coordinator", NativeSessionID: "action-away-successor"},
 		Note:       "Use the new coordinator session", Shareable: true,
 	}, f.dest)
-	if err != nil || !handoff.Performed || handoff.ToSession == nil {
+	if err != nil || !handoff.Performed || handoff.ToSession == nil || handoff.Handoff == nil {
 		t.Fatalf("handoff fixture: %+v %v", handoff, err)
 	}
 	// The original principal is inactive in both campaigns after handoff.
@@ -373,6 +373,10 @@ func TestSwarmActionSendRejectsCrossCampaignHandoff(t *testing.T) {
 	requireCode(t, err, "AUTHORITY_DENIED")
 	swarmActionAssertSourceCount(t, f.op, req, 0)
 	succ := f.view(sessionRef(*handoff.ToSession))
+	notice := nextFixture(t, succ, f.dest)
+	if notice.Event.EventID != handoff.NoticeEventID || notice.Event.Kind != "notice" || notice.Event.Ref != *handoff.Handoff {
+		t.Fatalf("the successor should receive only its handoff notice: %+v", notice.Event)
+	}
 	next, err := succ.NextEvent(ctx, NextEventRequest{Repo: f.repo}, f.dest)
 	if err != nil || next.Delivery != nil {
 		t.Fatalf("refused send reached the other campaign: %+v %v", next, err)

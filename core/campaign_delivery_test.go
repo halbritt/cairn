@@ -334,6 +334,10 @@ func TestCampaignDeliveryCompactionAndHandoffReset(t *testing.T) {
 	if out := d.delta(t, succView, 0, 0); out.Mode != "full" || !strings.Contains(out.Text, "d1") {
 		t.Fatalf("successor did not get a full snapshot: %+v", out)
 	}
+	notice := nextFixture(t, succView, d.f.dest)
+	if notice.Event.EventID != ho.NoticeEventID || notice.Event.Kind != "notice" || notice.Event.Ref != *ho.Handoff {
+		t.Fatalf("successor's initial ledger snapshot still needs its handoff notice: %+v", notice.Event)
+	}
 }
 
 func TestCampaignDeliveryLocalSensitivityHiddenFromShareable(t *testing.T) {

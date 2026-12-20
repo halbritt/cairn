@@ -102,7 +102,8 @@ type HandoffCampaignCoordinatorRequest struct {
 // existed has none. TransferredDeliveries is its entries plus
 // MovedDeliveriesOmitted plus RecipientChangedNotices. FromSessionStopped
 // says the handoff stopped the outgoing session; a replay with the same
-// request UUID still returns this receipt.
+// request UUID still returns this receipt. NoticeEventID identifies the
+// separate handoff notice, when the successor did not already get the reply.
 type CoordinatorHandoffResult struct {
 	Performed                bool                     `json:"performed"`
 	HandoffID                string                   `json:"handoff_id,omitempty"`
@@ -113,6 +114,7 @@ type CoordinatorHandoffResult struct {
 	ToSession                *AgentInstance           `json:"to_session,omitempty"`
 	Handoff                  *RecordVersionRef        `json:"handoff,omitempty"`
 	ReplyEventID             string                   `json:"reply_event_id,omitempty"`
+	NoticeEventID            string                   `json:"notice_event_id,omitempty"`
 	TransferredDeliveries    int                      `json:"transferred_deliveries"`
 	TransferredSubscriptions int                      `json:"transferred_subscriptions"`
 	MovedDeliveries          *[]HandoffMove           `json:"moved_deliveries,omitempty"`
@@ -1026,9 +1028,9 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 		return empty, err
 	}
 	hRef := RecordVersionRef{RecordID: hRec.RecordID, Version: hRec.Version}
-	var replyEventID string
+	var replyEvent AgentEvent
 	if req.DeliveryID != "" {
-		replyEventID, err = s.completeHandoffRequestTx(ctx, tx, req, requestDelivery, hRef, callerSession, dest)
+		replyEvent, err = s.completeHandoffRequestTx(ctx, tx, req, requestDelivery, hRef, callerSession, dest)
 		if err != nil {
 			return empty, err
 		}
@@ -1060,6 +1062,32 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 		handoffID, req.RequestID, req.Repo, req.Campaign, updatedCamp.RoleAddress, oldPrincipal, oldAgentUUID, fromExecUUID, refreshedTo.Inbox, refreshedTo.AgentID, refreshedTo.ExecutionID, hRef.RecordID, hRef.Version, reason, delivCount, subCount, generation); err != nil {
 		return empty, err
 	}
+	var noticeEventID string
+	if replyEvent.Destination.Name != refreshedTo.Inbox {
+		activeItems := 0
+		for _, item := range updatedItems {
+			if item.Owner == refreshedTo.Inbox && isActiveLedgerItem(item) {
+				activeItems++
+			}
+		}
+		notice, err := s.normalizePublication(PublishEventRequest{
+			Repo: req.Repo, Kind: "notice", Action: "review", Ref: hRef,
+			Destination:  EventDestination{Type: "agent", Name: updatedCamp.RoleAddress},
+			NoticePolicy: &NoticeWakePolicyRequest{Version: 1, Urgency: "urgent"},
+			Summary: fmt.Sprintf("Handoff %s for %s. Active ledger items held: %d. Deliveries moved: %d.",
+				handoffID, updatedCamp.RoleAddress, activeItems, delivCount),
+		}, dest)
+		if err != nil {
+			return empty, err
+		}
+		// The fixed notice addresses only the newly bound root. A local
+		// transfer can count local work even if the handoff record is shared.
+		event, err := s.publishEventInternalTx(ctx, tx, notice, dest, "", true, eventPublicationChecks{localOnly: toVis == "local"})
+		if err != nil {
+			return empty, err
+		}
+		noticeEventID = event.EventID
+	}
 	return CoordinatorHandoffResult{
 		Performed:                true,
 		HandoffID:                handoffID,
@@ -1069,7 +1097,8 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 		ToPrincipal:              refreshedTo.Inbox,
 		ToSession:                &refreshedTo,
 		Handoff:                  &hRef,
-		ReplyEventID:             replyEventID,
+		ReplyEventID:             replyEvent.EventID,
+		NoticeEventID:            noticeEventID,
 		TransferredDeliveries:    delivCount,
 		TransferredSubscriptions: subCount,
 		MovedDeliveries:          &moved,
@@ -1080,13 +1109,13 @@ func (s *Store) handoffCampaignCoordinatorTx(ctx context.Context, tx pgx.Tx, req
 	}, nil
 }
 
-func (s *Store) completeHandoffRequestTx(ctx context.Context, tx pgx.Tx, req HandoffCampaignCoordinatorRequest, delivery AgentDelivery, ref RecordVersionRef, callerSession *agentSessionChannel, dest Destination) (string, error) {
+func (s *Store) completeHandoffRequestTx(ctx context.Context, tx pgx.Tx, req HandoffCampaignCoordinatorRequest, delivery AgentDelivery, ref RecordVersionRef, callerSession *agentSessionChannel, dest Destination) (AgentEvent, error) {
 	// The delivery is still locked and was excluded from the transfer above.
 	if err := checkEventLease(ctx, tx, delivery, req.LeaseID); err != nil {
-		return "", err
+		return AgentEvent{}, err
 	}
 	if err := settleDelivery(ctx, tx, delivery.DeliveryID, "handled", "", &ref.RecordID, &ref.Version, false); err != nil {
-		return "", err
+		return AgentEvent{}, err
 	}
 	publisher := *s
 	publisher.session = callerSession
@@ -1100,8 +1129,7 @@ func (s *Store) completeHandoffRequestTx(ctx context.Context, tx pgx.Tx, req Han
 		Summary:       "Coordinator handoff completed",
 	}, dest)
 	if err != nil {
-		return "", err
+		return AgentEvent{}, err
 	}
-	event, err := publisher.publishEventTx(ctx, tx, reply, dest, "")
-	return event.EventID, err
+	return publisher.publishEventTx(ctx, tx, reply, dest, "")
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -626,14 +627,9 @@ func TestSwarmStreamCoordinatorHandoffKeepsEveryEventExactlyOnce(t *testing.T) {
 		all = append(all, id)
 	}
 	rows.Close()
-	for _, want := range append(append([]string{}, before...), after...) {
-		found := false
-		for _, id := range all {
-			found = found || id == want
-		}
-		if !found {
-			t.Fatalf("event %s is not in the collection", want)
-		}
+	want := slices.Concat(before, []string{handoff.NoticeEventID}, after)
+	if !slices.Equal(all, want) {
+		t.Fatalf("collection event order: got %v want %v", all, want)
 	}
 
 	// The reconnecting browser gets a new window, because the successor is a

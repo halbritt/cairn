@@ -90,6 +90,10 @@ left out and `recipient_changed_notices` counts queued notices that only
 changed recipient, so `transferred_deliveries` is the listed entries plus those
 two counts. `from_session_stopped` is true when the outgoing session was
 stopped. A receipt stored before these fields existed replays without them.
+A performed handoff sends the successor a notice that references the handoff
+record unless the same handoff already replies to that session with the record.
+The receipt's optional `notice_event_id` identifies the new notice, which is
+outside the moved-delivery counts.
 `ledger-handoff-check` returns `would_move` with the deliveries that would move
 now, in the same entry form, and the number of queued notices. Only the holder
 session, its profile owner or an operator receives the entries; other callers

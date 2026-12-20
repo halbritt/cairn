@@ -598,6 +598,7 @@ func (s *Store) recipientSupportsNextOrganicTurnTx(ctx context.Context, tx pgx.T
 type eventPublicationChecks struct {
 	target     func(EventDestination, *EventRouting) error
 	superseded func([]string) error
+	localOnly  bool
 }
 
 // publishEventTx keeps source checks, pool admission, publication and fanout in the caller transaction.
@@ -619,6 +620,14 @@ func (s *Store) publishEventInternalTx(ctx context.Context, tx pgx.Tx, req Publi
 	sensitivity, err := s.eventSource(ctx, tx, req, dest)
 	if err != nil {
 		return AgentEvent{}, err
+	}
+	// Fixed internal publications can include local operational facts even
+	// when their source record is shareable. Never widen source visibility.
+	if checks.localOnly {
+		if !dest.AllowLocal {
+			return AgentEvent{}, failure("DESTINATION_PROHIBITED", "local event publication requires local access")
+		}
+		sensitivity = "local"
 	}
 	if req.Campaign != "" {
 		// The binding comes from authenticated store membership, never

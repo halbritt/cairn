@@ -417,7 +417,8 @@ func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplic
 	if err := json.Unmarshal([]byte(`{"performed":true,"handoff_id":"`+ho1.HandoffID+`","transferred_deliveries":1,"transferred_subscriptions":1}`), &oldReceipt); err != nil {
 		t.Fatal(err)
 	}
-	if w := readHandoffWire(t, oldReceipt); !oldReceipt.Performed || oldReceipt.TransferredDeliveries != 1 || w.MovedDeliveries != nil || w.FromSessionStopped != nil {
+	if w := readHandoffWire(t, oldReceipt); !oldReceipt.Performed || oldReceipt.TransferredDeliveries != 1 ||
+		oldReceipt.NoticeEventID != "" || w.MovedDeliveries != nil || w.FromSessionStopped != nil {
 		t.Fatalf("old receipt: %+v %+v", oldReceipt, w)
 	}
 	nonReplayReq := ho1Req
@@ -461,12 +462,13 @@ func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplic
 		t.Fatalf("leadA reply M5: %+v %v", m5Comp, err)
 	}
 
-	// root2 drains its inbox: receives M2, M3, M4, M5 (4 distinct messages; M1 NOT duplicated!).
+	// Root2 gets its handoff notice, M2 through M5, and no duplicate of M1.
+	wantEvents := []string{ho1.NoticeEventID, m2.Event.EventID, m3.Event.EventID, m4.EventID, m5Comp.ReplyEvent.EventID}
 	received := map[string]bool{}
-	for i := 0; i < 4; i++ {
+	for i := range wantEvents {
 		nx, nErr := root2View.NextEvent(ctx, NextEventRequest{Repo: f.repo, LeaseSeconds: 60}, f.dest)
 		if nErr != nil || nx.Delivery == nil {
-			t.Fatalf("root2 expected delivery %d/4, got %+v %v", i+1, nx, nErr)
+			t.Fatalf("root2 expected delivery %d/%d, got %+v %v", i+1, len(wantEvents), nx, nErr)
 		}
 		received[nx.Delivery.Event.EventID] = true
 		if _, aErr := root2View.CampaignAck(ctx, CampaignAckRequest{
@@ -478,9 +480,9 @@ func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplic
 	}
 	nxEmpty, err := root2View.NextEvent(ctx, NextEventRequest{Repo: f.repo, LeaseSeconds: 60}, f.dest)
 	if err != nil || nxEmpty.Delivery != nil {
-		t.Fatalf("expected root2 inbox empty after 4 deliveries, got %+v %v", nxEmpty, err)
+		t.Fatalf("expected root2 inbox empty after %d deliveries, got %+v %v", len(wantEvents), nxEmpty, err)
 	}
-	for _, wantEv := range []string{m2.Event.EventID, m3.Event.EventID, m4.EventID, m5Comp.ReplyEvent.EventID} {
+	for _, wantEv := range wantEvents {
 		if !received[wantEv] {
 			t.Fatalf("root2 missed expected event %s (received=%v)", wantEv, received)
 		}
@@ -534,6 +536,16 @@ func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplic
 	}
 	if _, err := root3View.CampaignAck(ctx, CampaignAckRequest{
 		Repo: f.repo, Campaign: "alpha", OpKey: "root3-ack-dup", DeliveryID: nxDup.Delivery.DeliveryID, LeaseID: nxDup.Delivery.LeaseID,
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	notice := nextFixture(t, root3View, f.dest)
+	if notice.Event.EventID != ho2.NoticeEventID || notice.Event.Ref != *ho2.Handoff {
+		t.Fatalf("wrong second handoff notice: %+v", notice.Event)
+	}
+	if _, err := root3View.CampaignAck(ctx, CampaignAckRequest{
+		Repo: f.repo, Campaign: "alpha", OpKey: "root3-ack-handoff",
+		DeliveryID: notice.DeliveryID, LeaseID: notice.LeaseID,
 	}, f.dest); err != nil {
 		t.Fatal(err)
 	}

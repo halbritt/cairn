@@ -8288,6 +8288,9 @@
             "minimum": -9223372036854775808,
             "type": "integer"
           },
+          "notice_event_id": {
+            "type": "string"
+          },
           "performed": {
             "type": "boolean"
           },

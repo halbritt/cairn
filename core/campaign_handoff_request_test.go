@@ -31,6 +31,7 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 		name, code string
 	}{
 		{"causal_response_and_replay", ""},
+		{"requester_is_successor", ""},
 		{"another_lease", "AGENT_BUSY"},
 		{"wake_attempt_on_named_delivery", "AGENT_BUSY"},
 		{"native_attempt_on_named_delivery", ""},
@@ -63,7 +64,8 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 			}
 			native := strings.HasPrefix(tc.name, "native_attempt")
 			failedPublication := tc.name == "failed_publication" || tc.name == "native_attempt_failed_publication"
-			success := tc.name == "causal_response_and_replay" || tc.name == "native_attempt_on_named_delivery"
+			requesterIsSuccessor := tc.name == "requester_is_successor"
+			success := tc.name == "causal_response_and_replay" || tc.name == "native_attempt_on_named_delivery" || requesterIsSuccessor
 			if failedPublication {
 				f.dest = Destination{Name: "local", AllowLocal: true}
 			}
@@ -119,6 +121,10 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 			req := HandoffCampaignCoordinatorRequest{
 				RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign,
 				NewSession: &NewCoordinatorSessionSpec{Binding: "handoff-root", NativeSessionID: "successor"},
+			}
+			if requesterIsSuccessor {
+				successor := sessionRef(requester)
+				req.NewSession, req.Successor = nil, &successor
 			}
 			caller := rootView
 			wantState := "leased"
@@ -214,6 +220,7 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 				wantState = "handled"
 				replayed, err := rootView.HandoffCampaignCoordinator(ctx, req, f.dest)
 				if err != nil || replayed.HandoffID != result.HandoffID || replayed.ReplyEventID != result.ReplyEventID ||
+					replayed.NoticeEventID != result.NoticeEventID ||
 					replayed.Handoff == nil || *replayed.Handoff != *result.Handoff {
 					t.Fatalf("replay changed receipt: %+v %v", replayed, err)
 				}
@@ -246,8 +253,19 @@ func TestCoordinatorHandoffWithOwnRequest(t *testing.T) {
 				if next, err := requesterView.NextEvent(ctx, NextEventRequest{}, f.dest); err != nil || next.Delivery != nil {
 					t.Fatalf("unexpected second reply: %+v %v", next, err)
 				}
-				if next, err := f.view(sessionRef(*result.ToSession)).NextEvent(ctx, NextEventRequest{}, f.dest); err != nil || next.Delivery != nil {
-					t.Fatalf("handled request was transferred: %+v %v", next, err)
+				if requesterIsSuccessor {
+					if result.ToPrincipal != requester.Inbox || result.NoticeEventID != "" {
+						t.Fatalf("the successor already received its causal reply: %+v", result)
+					}
+				} else {
+					successor := f.view(sessionRef(*result.ToSession))
+					notice := nextFixture(t, successor, f.dest)
+					if notice.Event.EventID != result.NoticeEventID || notice.Event.Kind != "notice" || notice.Event.Ref != *result.Handoff {
+						t.Fatalf("wrong successor notice: %+v", notice)
+					}
+					if next, err := successor.NextEvent(ctx, NextEventRequest{}, f.dest); err != nil || next.Delivery != nil {
+						t.Fatalf("unexpected delivery after the successor notice: %+v %v", next, err)
+					}
 				}
 			}
 			status, err := requesterView.AgentEventStatus(ctx, EventStatusRequest{EventID: event.EventID}, f.dest)

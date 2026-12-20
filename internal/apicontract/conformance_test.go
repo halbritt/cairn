@@ -255,7 +255,9 @@ func TestRealRepliesConformToContract(t *testing.T) {
 	if compStat := c.call(c.server, "local", "ledger-compaction", `{"request_id":"`+uuid.NewString()+`","campaign":"contract-camp"}`, localCoordSession); compStat.status != 200 {
 		t.Fatalf("ledger-compaction failed: %d %s", compStat.status, compStat.body)
 	}
-	if handoffOut := c.call(c.server, "local", "ledger-handoff", `{"request_id":"`+uuid.NewString()+`","campaign":"contract-camp","only_if_threshold_reached":true,"new_session":{"binding":"contract-coord","native_session_id":"`+uuid.NewString()+`"},"note":"Contract handoff","shareable":true}`, localCoordSession); handoffOut.status != 200 {
+	handoffOut := c.call(c.server, "local", "ledger-handoff", `{"request_id":"`+uuid.NewString()+`","campaign":"contract-camp","only_if_threshold_reached":true,"new_session":{"binding":"contract-coord","native_session_id":"`+uuid.NewString()+`"},"note":"Contract handoff","shareable":true}`, localCoordSession)
+	var receipt core.CoordinatorHandoffResult
+	if handoffOut.status != 200 || json.Unmarshal(handoffOut.parsed.Data, &receipt) != nil || receipt.NoticeEventID == "" {
 		t.Fatalf("ledger-handoff failed: %d %s", handoffOut.status, handoffOut.body)
 	}
 }
