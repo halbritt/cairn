@@ -51,6 +51,184 @@ func readHandoffWire(t *testing.T, v any) handoffWire {
 	return w
 }
 
+func TestHandoffDeliveryCountUsesListedSnapshot(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	_, deliveryID := f.publish("notice", "snapshot-recipient")
+	tx, err := f.receiver.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "CREATE TEMP SEQUENCE handoff_predicate"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a delivery becoming eligible between two evaluations of the
+	// movable predicate. One evaluation excludes it from both count and list.
+	entries, total, err := listHandoffDeliveriesTx(ctx, tx, false,
+		"d.delivery_id=$1 AND nextval('pg_temp.handoff_predicate') > 1", deliveryID)
+	if err != nil || total != 0 || len(entries) != 0 {
+		t.Fatalf("handoff count and entries must use the same predicate evaluation: count=%d entries=%+v err=%v", total, entries, err)
+	}
+}
+
+func TestCoordinatorHandoffCapsPreviewAndReceipt(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	root := f.register(nativeAgent{Binding: "capped-root"})
+	rootView := f.view(sessionRef(root))
+	const campaign = "capped-handoff"
+	if _, err := rootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, RootAgent: root.Inbox,
+	}, f.dest); err != nil {
+		t.Fatal(err)
+	}
+	const extra = 3
+	var deliveryIDs []string
+	for range MaxHandoffDeliveryEntries + extra {
+		_, id := f.publish("notice", root.Inbox)
+		deliveryIDs = append(deliveryIDs, id)
+	}
+	assertEntries := func(entries *[]HandoffMove, count, omitted int, err error) {
+		t.Helper()
+		if err != nil || entries == nil || len(*entries) != MaxHandoffDeliveryEntries ||
+			count != len(deliveryIDs) || omitted != extra {
+			t.Fatalf("capped handoff list: count=%d omitted=%d entries=%v err=%v", count, omitted, entries, err)
+		}
+		for i, entry := range *entries {
+			if entry.DeliveryID != deliveryIDs[i] {
+				t.Fatalf("entry %d: got %s want %s", i, entry.DeliveryID, deliveryIDs[i])
+			}
+		}
+	}
+	op := f.operator()
+	preview, err := op.CheckCoordinatorHandoff(ctx, CheckCoordinatorHandoffRequest{Repo: f.repo, Campaign: campaign}, f.dest)
+	if err != nil || preview.WouldMove == nil || !preview.WouldMove.Listed {
+		t.Fatalf("operator preview: %+v %v", preview, err)
+	}
+	assertEntries(preview.WouldMove.Entries, preview.WouldMove.Deliveries, preview.WouldMove.EntriesOmitted, nil)
+	result, err := op.HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign,
+		NewSession: &NewCoordinatorSessionSpec{Binding: "capped-root", NativeSessionID: "successor"},
+	}, f.dest)
+	assertEntries(result.MovedDeliveries, result.TransferredDeliveries, result.MovedDeliveriesOmitted, err)
+}
+
+func TestCoordinatorHandoffReceiptListFiltersLocalEvents(t *testing.T) {
+	ctx := context.Background()
+	f := newNativeFixture(t)
+	_, publicID := f.publish("notice", "receipt-recipient")
+	private, privateID := f.publish("notice", "receipt-recipient")
+	markLocalEvent(t, f.sender, private)
+	tx, err := f.receiver.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	ids := []string{publicID, privateID}
+	entries, total, err := listHandoffDeliveriesTx(ctx, tx, false, "d.delivery_id=ANY($1::uuid[])", ids)
+	if err != nil || total != 2 || len(entries) != 1 || entries[0].DeliveryID != publicID {
+		t.Fatalf("hosted receipt list: count=%d entries=%+v err=%v", total, entries, err)
+	}
+	entries, total, err = listHandoffDeliveriesTx(ctx, tx, true, "d.delivery_id=ANY($1::uuid[])", ids)
+	if err != nil || total != 2 || len(entries) != 2 || entries[1].DeliveryID != privateID {
+		t.Fatalf("local receipt list: count=%d entries=%+v err=%v", total, entries, err)
+	}
+}
+
+func queueHandoffFixtureNotice(f *nativeFixture, recipient AgentInstance) AgentEvent {
+	f.t.Helper()
+	notice, _ := f.publish("notice", recipient.Inbox)
+	// Reproduce the legacy queue representation without opening a separate
+	// native owner launch for the outgoing session.
+	f.exec(`WITH reserved AS (DELETE FROM cairn.agent_delivery WHERE event_id=$1 RETURNING delivery_id)
+		INSERT INTO cairn.agent_organic_notice(repo,event_id,recipient_agent_id,recipient_inbox,publisher_principal,reserved_delivery_id,restore_generation,expires_at)
+		SELECT $2,$1,$3,$4,$5,delivery_id,(SELECT generation FROM cairn.retrieval_generation WHERE singleton),clock_timestamp()+interval '1 hour' FROM reserved`,
+		notice.EventID, f.repo, recipient.AgentID, recipient.Inbox, notice.From)
+	return notice
+}
+
+func TestCoordinatorHandoffQueuedNoticeVisibilityForLocalHolder(t *testing.T) {
+	ctx := context.Background()
+	organic := setupOrganicFixture(t, uuid.NewString())
+	local := Destination{Name: "local", AllowLocal: true}
+	f := &nativeFixture{t: t, sender: organic.publisher, receiver: organic.recipient, source: organic.source, dest: local, repo: organic.repo}
+	root := f.register(nativeAgent{Binding: "local-root"})
+	_, err := f.view(sessionRef(root)).SetTeamCampaign(ctx, SetTeamCampaignRequest{
+		RequestID: uuid.NewString(), Repo: f.repo, Campaign: "local-holder", RootAgent: root.Inbox,
+	}, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.publish("notice", root.Inbox)
+	queueHandoffFixtureNotice(f, root)
+	markLocalEvent(t, f.sender, queueHandoffFixtureNotice(f, root))
+
+	req := CheckCoordinatorHandoffRequest{Repo: f.repo, Campaign: "local-holder"}
+	hosted, err := organic.operator.CheckCoordinatorHandoff(ctx, req, organic.dest)
+	if err != nil || hosted.SessionFound || hosted.WouldMove == nil ||
+		hosted.WouldMove.Listed || hosted.WouldMove.Entries != nil || hosted.WouldMove.EntriesOmitted != 0 ||
+		hosted.WouldMove.Deliveries != 1 || hosted.WouldMove.QueuedNotices != 1 {
+		t.Fatalf("hosted counts-only preview: %+v %+v %v", hosted, hosted.WouldMove, err)
+	}
+	all, err := organic.operator.CheckCoordinatorHandoff(ctx, req, local)
+	if err != nil || !all.SessionFound || all.WouldMove == nil ||
+		!all.WouldMove.Listed || all.WouldMove.Entries == nil || len(*all.WouldMove.Entries) != 1 ||
+		all.WouldMove.Deliveries != 1 || all.WouldMove.QueuedNotices != 2 {
+		t.Fatalf("local preview: %+v %+v %v", all, all.WouldMove, err)
+	}
+}
+
+func TestCoordinatorHandoffQueuedNoticeTransfer(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		retainQueue bool
+		changed     int
+	}{
+		{name: "materialize_for_unsupported_successor", state: "unavailable"},
+		{name: "keep_for_supported_successor", state: "queued", retainQueue: true, changed: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			organic := setupOrganicFixture(t, uuid.NewString())
+			f := &nativeFixture{t: t, sender: organic.publisher, receiver: organic.recipient, source: organic.source, dest: organic.dest, repo: organic.repo}
+			if tc.retainQueue {
+				organic.activateCapability(t)
+			}
+			root := f.register(nativeAgent{Binding: "queued-root"})
+			rootView := f.view(sessionRef(root))
+			const campaign = "queued-handoff"
+			if _, err := rootView.SetTeamCampaign(ctx, SetTeamCampaignRequest{
+				RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, RootAgent: root.Inbox,
+			}, f.dest); err != nil {
+				t.Fatal(err)
+			}
+			notice := queueHandoffFixtureNotice(f, root)
+			result, err := rootView.HandoffCampaignCoordinator(ctx, HandoffCampaignCoordinatorRequest{
+				RequestID: uuid.NewString(), Repo: f.repo, Campaign: campaign, Successor: &organic.sessionRef,
+			}, f.dest)
+			if err != nil || !result.Performed || result.TransferredDeliveries != 1 ||
+				result.RecipientChangedNotices != tc.changed || result.MovedDeliveries == nil ||
+				len(*result.MovedDeliveries) != 1-tc.changed || result.MovedDeliveriesOmitted != 0 {
+				t.Fatalf("queued transfer: %+v %v", result, err)
+			}
+			var state, recipient string
+			err = f.receiver.pool.QueryRow(ctx, `SELECT state,recipient_inbox FROM cairn.agent_organic_notice WHERE event_id=$1`, notice.EventID).Scan(&state, &recipient)
+			if err != nil || state != tc.state {
+				t.Fatalf("queue state: %q %v", state, err)
+			}
+			if tc.retainQueue {
+				if recipient != result.ToPrincipal {
+					t.Fatalf("queued notice recipient: got %q want %q", recipient, result.ToPrincipal)
+				}
+			} else if (*result.MovedDeliveries)[0].EventID != notice.EventID {
+				t.Fatalf("materialized notice missing from receipt: %+v", result.MovedDeliveries)
+			}
+		})
+	}
+}
+
 func TestCampaignCoordinatorHandoffThresholdsRoleInboxContinuityZeroLostOrDuplicateMessages(t *testing.T) {
 	ctx := context.Background()
 	f := newNativeFixture(t)

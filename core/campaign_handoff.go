@@ -135,27 +135,25 @@ const handoffMovableDeliveries = `e.repo=$1 AND d.consumer=$2 AND d.delivery_id 
 // leave it out of the count too, put the sensitivity condition in where.
 func listHandoffDeliveriesTx(ctx context.Context, tx pgx.Tx, allowLocal bool, where string, args ...any) ([]HandoffMove, int, error) {
 	var total int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM cairn.agent_delivery d JOIN cairn.agent_event e ON d.event_id=e.event_id WHERE `+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	rows, err := tx.Query(ctx, `SELECT d.delivery_id::text, e.event_id::text, e.kind, e.publisher, COALESCE(e.summary,''), e.created_at,
-		GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - e.created_at))))::bigint
+	var list []HandoffMove
+	// Materialize the predicate once. A lease can expire even within a snapshot.
+	err := tx.QueryRow(ctx, `WITH matching AS MATERIALIZED (
+		SELECT d.delivery_id, e.event_id, e.position, e.sensitivity
 		FROM cairn.agent_delivery d JOIN cairn.agent_event e ON d.event_id=e.event_id
-		WHERE (`+where+`) AND (e.sensitivity='shareable' OR $`+fmt.Sprint(len(args)+1)+`)
-		ORDER BY e.position, d.delivery_id LIMIT `+fmt.Sprint(MaxHandoffDeliveryEntries), append(args, allowLocal)...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	list := []HandoffMove{}
-	for rows.Next() {
-		var h HandoffMove
-		if err := rows.Scan(&h.DeliveryID, &h.EventID, &h.Kind, &h.From, &h.Summary, &h.CreatedAt, &h.AgeSeconds); err != nil {
-			return nil, 0, err
-		}
-		list = append(list, h)
-	}
-	return list, total, rows.Err()
+		WHERE `+where+`
+	), visible AS (
+		SELECT delivery_id, event_id, position FROM matching
+		WHERE sensitivity='shareable' OR $`+fmt.Sprint(len(args)+1)+`
+		ORDER BY position, delivery_id LIMIT `+fmt.Sprint(MaxHandoffDeliveryEntries)+`
+	), entries AS (
+		SELECT v.delivery_id, v.event_id, v.position, e.kind, e.publisher AS "from", COALESCE(e.summary,'') AS summary, e.created_at,
+			GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - e.created_at))))::bigint AS age_seconds
+		FROM visible v JOIN cairn.agent_event e ON v.event_id=e.event_id
+	)
+	SELECT (SELECT count(*) FROM matching),
+		COALESCE(jsonb_agg(to_jsonb(entries) - 'position' ORDER BY position, delivery_id),'[]'::jsonb)
+	FROM entries`, append(args, allowLocal)...).Scan(&total, &list)
+	return list, total, err
 }
 
 // coordinatorTransfer is what transferCoordinatorStateTx moved.

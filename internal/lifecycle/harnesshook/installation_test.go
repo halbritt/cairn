@@ -197,8 +197,13 @@ func binaries(t *testing.T) (lifecycle, stager string) {
 		}
 		builtDir = dir
 		for _, b := range [][2]string{{"cairn-lifecycle", "../../../cmd/cairn-lifecycle"}, {"cairn-stage-lifecycle", "../../../cmd/cairn-stage-lifecycle"}} {
-			if out, err := exec.Command("go", "build", "-o", filepath.Join(dir, b[0]), b[1]).CombinedOutput(); err != nil {
+			binary := filepath.Join(dir, b[0])
+			if out, err := exec.Command("go", "build", "-o", binary, b[1]).CombinedOutput(); err != nil {
 				buildErr = fmt.Sprintf("go build %s: %v\n%s", b[1], err, out)
+				return
+			}
+			if err := os.Chmod(binary, 0o755); err != nil {
+				buildErr = fmt.Sprintf("set fixture binary mode %s: %v", b[0], err)
 				return
 			}
 		}
