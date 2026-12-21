@@ -19,11 +19,13 @@ package memoryhook
 // recorded for the warning at the next session start (capture_problems.go).
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -281,8 +283,14 @@ func queueCapture(ctx context.Context, config, event *value.Value, directory str
 	}
 	// A transcript that does not exist holds no dialogue; the hook handles
 	// that at once, as before.
-	if _, err = os.Stat(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
 		return Result{}, false
+	}
+	if harness == "codex" && value.SameText(event.Get("hook_event_name"), "PreCompact") &&
+		info.Mode().IsRegular() && codexChildCompaction(event, path) {
+		trace["outcome"] = "early_return:child_compaction"
+		return Result{Stdout: "{}\n"}, true
 	}
 	kept := value.Mapping()
 	for _, key := range captureJobEvent {
@@ -1057,6 +1065,56 @@ func captureFailureReason(stderr string) string {
 }
 
 var captureUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// A spawned Codex thread can send the parent's session_id with the child's
+// agent_id and rollout. It must neither replace a queued parent save nor
+// count a parent compaction. Only classify that exact event, never authorize
+// capture from a different transcript. Uncertain cases retain the worker's
+// foreign-transcript check.
+func codexChildCompaction(event *value.Value, path string) bool {
+	session, agent := text(event.Get("session_id")), text(event.Get("agent_id"))
+	if agent == session || len(agent) != 36 || len(session) != 36 ||
+		!captureUUID.MatchString(agent) || !captureUUID.MatchString(session) ||
+		strip(text(event.Get("agent_type"))) == "" {
+		return false
+	}
+	stamp, ok := strings.CutSuffix(filepath.Base(path), "-"+agent+".jsonl")
+	if _, err := time.Parse("rollout-2006-01-02T15-04-05", stamp); !ok || err != nil {
+		return false
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	// Only the first metadata line can establish the relationship.
+	header, err := bufio.NewReader(io.LimitReader(f, 256<<10)).ReadBytes('\n')
+	if err != nil {
+		return false
+	}
+	var first struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ID           string `json:"id"`
+			SessionID    string `json:"session_id"`
+			ParentID     string `json:"parent_thread_id"`
+			ThreadSource string `json:"thread_source"`
+			Source       struct {
+				Subagent struct {
+					Spawn struct {
+						ParentID string `json:"parent_thread_id"`
+					} `json:"thread_spawn"`
+				} `json:"subagent"`
+			} `json:"source"`
+		} `json:"payload"`
+	}
+	return json.Unmarshal(header, &first) == nil && first.Type == "session_meta" &&
+		first.Payload.ID == agent && first.Payload.SessionID == session && first.Payload.ThreadSource == "subagent" &&
+		first.Payload.ParentID == session && first.Payload.Source.Subagent.Spawn.ParentID == session
+}
 
 // captureTranscriptState checks a job's transcript before it is read: gone,
 // still being written ("partial"), or plainly another session's

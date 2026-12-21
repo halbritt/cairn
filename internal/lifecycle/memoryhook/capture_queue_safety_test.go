@@ -286,6 +286,72 @@ func TestTranscriptOfAnotherSessionIsNotRead(t *testing.T) {
 	}
 }
 
+func TestCodexChildCompactionPreservesParentStop(t *testing.T) {
+	const parent = "019b2c4e-0000-7000-8000-000000000001"
+	const child = "019b2c4e-0000-7000-8000-000000000002"
+	const other = "019b2c4e-0000-7000-8000-000000000003"
+	const prefix = "rollout-2026-12-17T10-00-01-"
+	header := `{"type":"session_meta","payload":{"id":"` + child + `","session_id":"` + parent +
+		`","thread_source":"subagent","parent_thread_id":"` + parent +
+		`","source":{"subagent":{"thread_spawn":{"parent_thread_id":"` + parent + `"}}}}}` + "\n"
+	for _, tc := range []struct {
+		name, agent, metadata string
+		childCompaction       bool
+	}{
+		{"spawned child", child, header, true},
+		{"no child marker", "", header, false},
+		{"wrong agent", other, header, false},
+		{"wrong file identity", child, strings.Replace(header, child, other, 1), false},
+		{"wrong root", child, strings.Replace(header, parent, other, 1), false},
+		{"unrelated parent", child, strings.ReplaceAll(header, `"parent_thread_id":"`+parent, `"parent_thread_id":"`+other), false},
+		{"not a spawn", child, strings.Replace(header, "thread_spawn", "other", 1), false},
+		{"bad first line", child, "{}\n" + header, false},
+		{"oversize", child, strings.Repeat(" ", 1<<20) + header, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newQueueFixture(t, "codex")
+			f.enqueueAt(f.event("Stop", parent), time.Now())
+			path := filepath.Join(f.dir, prefix+child+".jsonl")
+			if err := os.WriteFile(path, []byte(tc.metadata), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			event := f.event("PreCompact", parent)
+			event.Set("transcript_path", value.Text(path))
+			if tc.agent != "" {
+				event.Set("agent_id", value.Text(tc.agent))
+				event.Set("agent_type", value.Text("default"))
+			}
+			trace := make(map[string]any)
+			result, ok := queueCapture(f.workerCt, f.config, event, f.work, queueEnvironment, trace)
+			if !ok || result.Stdout != "{}\n" || result.ExitCode != 0 {
+				t.Fatalf("unexpected hook reply %+v", result)
+			}
+			job := f.job(parent)
+			if job == nil {
+				t.Fatal("missing job")
+			}
+			if !tc.childCompaction {
+				if trace["outcome"] != "queued" || job.Generation != 2 {
+					t.Fatalf("unexpected handling of unverified input: %v", trace)
+				}
+				outcome, why := runCaptureJob(context.Background(), f.config, job, nil)
+				if outcome != captureJobDone || why != "its transcript belongs to another session" {
+					t.Fatalf("foreign transcript was not refused: %v, %s", outcome, why)
+				}
+				return
+			}
+			if trace["outcome"] != "early_return:child_compaction" || f.spawned != 0 ||
+				job.Generation != 1 || !strings.Contains(string(job.Event), `"Stop"`) || strings.Contains(string(job.Event), child) ||
+				len(captureJobFiles(f.queue)) != 1 || len(f.problems()) != 0 {
+				t.Fatalf("child displaced the parent's queued Stop: %v", trace)
+			}
+			if _, err := os.Stat(filepath.Join(f.dir, "state", parent+".json")); !os.IsNotExist(err) {
+				t.Fatalf("child counted a compaction against the parent: %v", err)
+			}
+		})
+	}
+}
+
 // 4. The bound Codex agent-tools session start, which runs the recall
 // entry without the ordinary flag, also starts a worker for waiting jobs.
 func TestBoundCodexSessionStartSweeps(t *testing.T) {

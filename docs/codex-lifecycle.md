@@ -51,6 +51,15 @@ the saved offset, counts all its dialogue as new. A failed capture leaves the ma
 it was, so the next Stop retries. A Stop continuation (`stop_hook_active`) is
 not treated as a new boundary.
 
+Codex can send the parent's session ID when a spawned thread compacts its
+own rollout. The background hook leaves the parent's queued save and
+compaction count untouched when the child agent ID and type, rollout name
+and first metadata line identify a direct child of that session. It checks
+at most 256 KiB of that header and never selects from the child dialogue.
+Unconfirmed mismatches still go through the worker's foreign transcript
+check. See the [Codex 0.177.3 event fields](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/hooks/src/events/compact.rs#L118-L125)
+and [subagent identity](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/hook_runtime.rs#L1149-L1168).
+
 When a save finds an existing handoff the selector did not see, it reports
 the conflict and can retain the title for a
 [fresh lookup at the next selection](claude-lifecycle.md#selected-capture).
