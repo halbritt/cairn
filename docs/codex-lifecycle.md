@@ -51,6 +51,11 @@ the saved offset, counts all its dialogue as new. A failed capture leaves the ma
 it was, so the next Stop retries. A Stop continuation (`stop_hook_active`) is
 not treated as a new boundary.
 
+When a save finds an existing handoff the selector did not see, it reports
+the conflict and can retain the title for a
+[fresh lookup at the next selection](claude-lifecycle.md#selected-capture).
+The failed save leaves the transcript marker and current workstream unchanged.
+
 Codex may provide a null `transcript_path`. Stop and PreCompact then save a
 pending `transcript_unavailable` capture state without advancing the transcript
 marker or guessing a path, and surface a short warning. The next capture event

@@ -473,9 +473,26 @@ and private Council content. A null checkpoint and empty memory list write nothi
 fallible model judgment; this is not a secret-redaction guarantee or an
 independent verification of the reported work.
 
-Unfinished work uses an ordinary note named `Handoff: PROJECT / TOPIC`. The selector receives up to two relevant complete workstream notes and must reuse a matching topic across sessions. A retrieved or saved workstream title is retained in session metadata for resume. Fresh agents discover it through ordinary task search. Project identity alone does not join unrelated tasks. Existing session-UUID checkpoints remain readable as migration context. Revisions use the current version and
-preserve store-owned metadata. Concurrent capture hooks for the same session
-cannot run together. Explicit handoffs that follow the Cairn skill's handoff steps use the same searchable naming convention. Matching remains fallible: bounded lexical discovery can miss a workstream, and concurrent first creation is not a uniqueness guarantee.
+Unfinished work uses an ordinary note named `Handoff: PROJECT / TOPIC`. The
+selector receives up to two distinct workstream titles and their complete
+notes. The session's current handoff comes first when available, even when the
+recent dialogue no longer names it. The selector must reuse a topic only for
+the same task. Fresh agents discover handoffs through ordinary task search.
+Older session-UUID checkpoints remain readable as migration context.
+Revisions use the current version and preserve store-owned metadata.
+Concurrent capture hooks for the same session cannot run together.
+Explicit handoffs follow the same title convention in the Cairn skill.
+Discovery can still miss differently named tasks, and concurrent first
+creation alone cannot guarantee a unique handoff.
+
+If an exact title lookup finds a different handoff body only after selection,
+Cairn refuses the save and reports the conflict. It can keep that title as a
+lookup hint in the session's private state. The next selection for the same
+project, binding and workstream checks the current note and offers its whole
+body alongside the previous handoff. An explicit workstream takes precedence.
+The hint carries no draft or edit permission. A successful selection clears
+it. If the session ends first, read the existing handoff and reconcile the
+unfinished work with an explicit edit.
 
 ## Background capture
 

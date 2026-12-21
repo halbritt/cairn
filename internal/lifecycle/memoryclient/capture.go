@@ -66,6 +66,15 @@ func captureRefusal(message string) error {
 	return &captureError{class: ErrCaptureSelection, message: message}
 }
 
+// HandoffConflict names a title found only after selection. It is a search
+// hint for a later event, never a record or permission to revise one.
+type HandoffConflict struct{ Title string }
+
+func (*HandoffConflict) Error() string {
+	return "matching workstream needs reconciliation; use an explicit handoff edit"
+}
+func (*HandoffConflict) Unwrap() error { return ErrCaptureSelection }
+
 type captureSelection struct {
 	checkpoint *string
 	state      string
@@ -362,7 +371,7 @@ func (c *Client) captureWorkstream(ctx context.Context, input CaptureInput, sele
 		if repaired {
 			return write, "a repaired workstream topic matched a different existing handoff", nil
 		}
-		return write, "", captureRefusal("matching workstream needs reconciliation; use an explicit handoff edit")
+		return write, "", &HandoffConflict{Title: title}
 	}
 	// A lookup can prove an exact no-op, but cannot supply a mutation target.
 	write.noop = found

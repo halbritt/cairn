@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/halbritt/cairn/internal/lifecycle/display"
+	"github.com/halbritt/cairn/internal/lifecycle/memoryclient"
 	"github.com/halbritt/cairn/internal/lifecycle/value"
 	"github.com/halbritt/cairn/internal/statefile"
 )
 
-var captureFields = []string{"captured_digest", "captured_messages", "capture_snapshot_marker", "codex_capture_marker", "capture_pending", "last_capture", "capture_cache", "compaction_epoch"}
+var captureFields = []string{"captured_digest", "captured_messages", "capture_snapshot_marker", "codex_capture_marker", "capture_pending", "last_capture", "capture_cache", "capture_handoff_hint", "compaction_epoch"}
 
 func captureEventName(event *value.Value) bool {
 	return contains([]string{"PreCompact", "SessionEnd", "Stop"}, text(event.Get("hook_event_name")))
@@ -174,6 +175,7 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 	err = statefile.LegacyLock(ctx, filepath.Join(dir, session+".capture.lock"), 0, func() error {
 		captureEntered = true
 		var original, state *value.Value
+		var project string
 		locked := false
 		err := statefile.LegacyLock(ctx, lockPath, 0, func() error {
 			locked = true
@@ -183,7 +185,7 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 			if e != nil {
 				return e
 			}
-			project, e := projectRoot(event, directory)
+			project, e = projectRoot(event, directory)
 			if e != nil {
 				return e
 			}
@@ -245,6 +247,18 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 				state = state.Without("capture_snapshot_marker")
 				output, err = captureBody(ctx, config, event, state, env, observed, directory)
 				if err != nil {
+					var conflict *memoryclient.HandoffConflict
+					if errors.As(err, &conflict) {
+						// A refused selection must not advance the transcript marker
+						// or commit its cache, proposed workstream or draft.
+						wait := captureCommitWait(ctx, config, event, started)
+						if hintErr := captureCommitLock(ctx, lockPath, wait, func() error {
+							return saveHandoffHint(ctx, path, original, state, project, conflict.Title)
+						}); hintErr != nil {
+							return fail(conflict.Error() + " (could not retain a lookup hint)")
+						}
+						return fail(conflict.Error())
+					}
 					return err
 				}
 				if dropped := state.Get("last_capture").Get("dropped"); dropped != nil && dropped.Kind == value.Array {
@@ -261,6 +275,9 @@ func runCapture(ctx context.Context, config, event *value.Value, directory strin
 				observed.Set("outcome", value.Text(outcome))
 				if contains([]string{"unchanged", "courtesy", "saved", "nothing_selected"}, outcome) {
 					state = state.Without("capture_pending")
+				}
+				if outcome == "saved" || outcome == "nothing_selected" {
+					state = state.Without("capture_handoff_hint")
 				}
 				if codex && value.Truth(state.Get("capture_snapshot_marker")) {
 					state.Set("codex_capture_marker", state.Get("capture_snapshot_marker"))

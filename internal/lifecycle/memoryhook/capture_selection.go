@@ -94,7 +94,7 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 	}
 	dedup := recallDedupEnabled(config, env)
 	reads := memoryclient.CaptureReads{Client: client, Until: captureReadUntil(ctx)}
-	previousRaw, err := reads.CheckpointWithCache(ctx, title, memoryclient.CheckpointCache{
+	cache := memoryclient.CheckpointCache{
 		Lookup: func(entry indexview.Entry) (json.RawMessage, bool) {
 			_, raw, ok := captureCacheLookup(state, entry, dedup)
 			return raw, ok
@@ -104,7 +104,8 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 				captureCacheStore(state, entry, rec, dedup)
 			}
 		},
-	})
+	}
+	previousRaw, err := reads.CheckpointWithCache(ctx, title, cache)
 	if err != nil {
 		return nil, captureReadError(ctx, "the checkpoint", err)
 	}
@@ -115,7 +116,7 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 			return nil, err
 		}
 	}
-	handoffs, err := captureCandidates(ctx, reads, event, state, state, messages, project, true, dedup)
+	handoffs, err := captureHandoffs(ctx, reads, cache, event, state, messages, project, previous, dedup)
 	if err != nil {
 		return nil, captureReadError(ctx, "handoff candidates", err)
 	}
@@ -144,10 +145,16 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 		}
 	}
 	handoffInput, memoryInput := array(), array()
+	previousBody := previous.Get("body")
 	for _, record := range handoffs {
 		body := text(record.Get("body"))
 		title, _, _ := strings.Cut(body, "\n")
-		handoffInput.Items = append(handoffInput.Items, value.Mapping(value.Field("topic", value.Text(strings.TrimPrefix(title, workstreamPrefix(project)))), value.Field("body", record.Get("body"))))
+		item := value.Mapping(value.Field("topic", value.Text(strings.TrimPrefix(title, workstreamPrefix(project)))), value.Field("body", record.Get("body")))
+		if record == previous {
+			item.Set("previous", value.Boolean(true))
+			previousBody = nil // The structured entry already carries the entire note.
+		}
+		handoffInput.Items = append(handoffInput.Items, item)
 	}
 	for _, record := range candidates {
 		memoryInput.Items = append(memoryInput.Items, value.Mapping(value.Field("record_id", record.Get("record_id")), value.Field("kind", record.Get("kind")), value.Field("body", record.Get("body"))))
@@ -156,7 +163,7 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 	if !value.Truth(explicit) {
 		explicit = nil
 	}
-	excerpt := value.Mapping(value.Field("project", value.Text(project)), value.Field("event", event.Get("hook_event_name")), value.Field("explicit_workstream", explicit), value.Field("previous_checkpoint", previous.Get("body")), value.Field("existing_handoffs", handoffInput), value.Field("existing_memories", memoryInput), value.Field("messages", messages))
+	excerpt := value.Mapping(value.Field("project", value.Text(project)), value.Field("event", event.Get("hook_event_name")), value.Field("explicit_workstream", explicit), value.Field("previous_checkpoint", previousBody), value.Field("existing_handoffs", handoffInput), value.Field("existing_memories", memoryInput), value.Field("messages", messages))
 	selector := value.Mapping()
 	observed.Set("selector", selector)
 	result, err := captureProvider(ctx, config, excerpt, selector)
@@ -199,6 +206,10 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 		state.Set("workstream", value.Text(*written.Workstream))
 	}
 	if err != nil {
+		var conflict *memoryclient.HandoffConflict
+		if errors.As(err, &conflict) {
+			return nil, conflict
+		}
 		if errors.Is(err, memoryclient.ErrCaptureSelection) || errors.Is(err, memoryclient.ErrCaptureDomain) {
 			return nil, fail(err.Error())
 		}
