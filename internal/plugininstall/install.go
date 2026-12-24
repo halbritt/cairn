@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -295,6 +296,9 @@ func (s Service) Install(ctx context.Context, opts InstallOptions) (result Insta
 				if err := s.refreshLinks(h, rec, &j, save); err != nil {
 					return err
 				}
+				if rec, err = s.addMissingRoles(ctx, opts, rec, h, j.Source); err != nil {
+					return err
+				}
 				if err := s.upgradeUnbound(ctx, opts, rec); err != nil {
 					return err
 				}
@@ -480,6 +484,40 @@ func (s Service) refreshLinks(h harness, rec installation.Record, j *journal, sa
 		return err
 	}
 	return moveLinks(j.Target, j.ID, links)
+}
+
+// toolsOnlyMessaging reports a messaging MCP entry with no Cairn hook behind it.
+// Its tools need a registered session, which only hooks provide, and it records
+// no choice about recall or capture. It gets the roles of a fresh install.
+func (l legacy) toolsOnlyMessaging() bool {
+	return l.access == installation.AccessMessaging && len(l.servers) > 0 && len(l.paths) == 0 &&
+		l.memory == "" && l.coord == "" && !l.recall && !l.capture
+}
+
+// addMissingRoles repairs an installation that an earlier installer made from a
+// messaging entry without hooks and left with every hook role off. The packages
+// of these harnesses do not depend on the roles, so approvals stay valid.
+func (s Service) addMissingRoles(ctx context.Context, opts InstallOptions, rec installation.Record, h harness, src source) (installation.Record, error) {
+	old := legacy{access: src.Access, servers: src.Servers, paths: src.Files, memory: src.Memory.Path, coord: src.Coord.Path,
+		recall: src.Recall, capture: src.Capture}
+	if _, renders := h.(accountRenderer); renders || rec.Access != installation.AccessMessaging ||
+		rec.Roles != (installation.Roles{}) || !old.toolsOnlyMessaging() {
+		return rec, nil
+	}
+	next := rec
+	if err := s.prepare(ctx, &next, opts, old); err != nil {
+		return rec, err
+	}
+	return s.Store.Update(rec.ID, func(r *installation.Record) error {
+		if r.State != rec.State || !reflect.DeepEqual(r.Generation, rec.Generation) || r.Roles != rec.Roles {
+			return errors.New("installation changed while its hook roles were added")
+		}
+		// The replaced generation has no memory profile and cannot serve the
+		// new roles, so undo must turn the installation off instead.
+		r.Roles, r.Generation, r.Previous = next.Roles, next.Generation, nil
+		r.Binding, r.StateDir = next.Binding, next.StateDir
+		return nil
+	})
 }
 
 func (s Service) createRecord(rec installation.Record) error {
@@ -712,10 +750,11 @@ func (s Service) prepare(ctx context.Context, rec *installation.Record, opts Ins
 		}
 	}
 	if rec.Access != installation.AccessReadOnly {
-		rec.Roles.Recall = old.recall || len(old.edits)+len(old.paths) == 0
-		rec.Roles.Inbox = rec.Access == installation.AccessMessaging && (coordRaw != nil || len(old.edits)+len(old.paths) == 0 || old.wrapper)
+		fresh := len(old.edits)+len(old.paths) == 0 || old.toolsOnlyMessaging()
+		rec.Roles.Recall = old.recall || fresh
+		rec.Roles.Inbox = rec.Access == installation.AccessMessaging && (coordRaw != nil || fresh || old.wrapper)
 		rec.Roles.Capture = checkedCapture(rec.Harness) &&
-			((memRaw == nil && len(old.edits)+len(old.paths) == 0 && opts.ClaudeCLI != "") || (old.capture && mem.Claude != ""))
+			((memRaw == nil && fresh && opts.ClaudeCLI != "") || (old.capture && mem.Claude != ""))
 	}
 	memoryState := mem.StateDir
 	if memoryState == "" {

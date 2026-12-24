@@ -66,6 +66,14 @@ links to a Cairn source checkout are moved aside when the plugin's skill is
 published and restored by undo. See
 [standalone skill links](../../docs/install.md#standalone-skill-links).
 
+An existing messaging MCP entry with no Cairn hook gets the hook roles of a
+fresh install: recall, inbox and, where available, capture. Messaging tools need
+the session that these hooks register; without it they answer `IDENTITY_UNKNOWN`.
+Earlier installers left the roles off. Rerun install to add them to a Claude
+Code, Codex, Antigravity or OpenCode account; its packages and approvals do not
+change. Restart open sessions afterwards. Memory-only and read-only entries keep
+their narrower access.
+
 Rerun install to refresh the skill or upgrade an unbound checked generation.
 A bound generation continues to use its adopted receipt and image. When
 capture is enabled, it sends a conversation excerpt to the Claude
