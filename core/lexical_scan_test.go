@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -194,5 +195,62 @@ func TestSparseLexicalCarriesRetainedVersionsAndConflicts(t *testing.T) {
 	replay, err := s.RecompileForDestination(ctx, RecompileRequest{ReceiptID: p.ReceiptID, Query: req.Query}, dest)
 	if err != nil || replay.Seal != p.Seal {
 		t.Fatalf("conflict replay: %v", err)
+	}
+}
+
+// Every term appears in half the bodies. Together with the non-ASCII
+// marker they match 511 out of every 512 rows. Use an isolated store so
+// statistics from other tests cannot make the repo filter selective.
+func TestSparseLexicalScanCommonKeysUseIndex(t *testing.T) {
+	s, _ := reviewDatabase(t)
+	ctx := context.Background()
+	repo := uuid.NewString()
+	terms := strings.Fields("checkpoint project home work notes state resume session")
+	ids, bodies := make([]string, 4096), make([]string, 4096)
+	var want []string
+	for i := range ids {
+		ids[i] = uuid.NewString()
+		for bit, word := range terms {
+			if i&(1<<bit) != 0 {
+				bodies[i] += word + " "
+			}
+		}
+		if i&(1<<len(terms)) != 0 {
+			bodies[i] += "Ω"
+		}
+		if bodies[i] != "" {
+			want = append(want, ids[i])
+		}
+		bodies[i] += strings.Repeat(" sample", 32)
+	}
+	seedNotes(t, s, repo, ids, bodies)
+	if _, err := s.pool.Exec(ctx, "VACUUM ANALYZE cairn.record_version"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode=force_custom_plan"); err != nil {
+		t.Fatal(err)
+	}
+	scan := &lexicalScan{keys: append(terms, ":")}
+	var plan string
+	err = tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+lexicalScanSQL, repo, "task", "run", false,
+		[]string{}, scan.kinds, scan.literals, scan.entities, scan.keys, len(ids)).Scan(&plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "record_version_lexical_keys") {
+		t.Error("custom plan for common search terms bypassed the lexical GIN index")
+	}
+	got, count, err := scan.ordinary(ctx, tx, Scope{repo, "task", "run"}, Destination{"hosted", false}, nil, len(ids))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(want)
+	if count != len(want) || scan.excluded != len(ids)-len(want) || !slices.Equal(got, want) {
+		t.Fatalf("got %d hits, %d total, %d excluded, want %d hits and %d excluded", len(got), count, scan.excluded, len(want), len(ids)-len(want))
 	}
 }
