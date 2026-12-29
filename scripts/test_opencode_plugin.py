@@ -1410,7 +1410,8 @@ class OpenCodePluginWithGo(InstalledTools, unittest.TestCase):
         opencode = NativeOpenCode(self.opencode_binary, self.root, work, {"*": "allow"})
         # One server keeps the first turn's capture alive while the second turn starts.
         first, second = opencode.run_sessions([
-            {"calls": [["call_read", "read", {"path": str(work / "notes.txt")}]]}, {"calls": [], "resume": 0}])
+            {"calls": [["call_read", "read", {"path": str(work / "notes.txt")}]]}, {"calls": [], "resume": 0}],
+            wait_for_capture=(f.memory["state_dir"], 4))
         session = first["session"]
         self.assertEqual(second["session"], session)
 
@@ -1436,8 +1437,8 @@ class OpenCodePluginWithGo(InstalledTools, unittest.TestCase):
         state = json.loads((Path(f.memory["state_dir"]) / (session + ".json")).read_text())
         self.assertEqual(list(state["hints"]["files"]), ["notes.txt"])
         self.assertEqual(state["last_recall"]["hook_event_name"], "UserPromptSubmit")
-        # Capture after each turn. The second ran after the fixture stopped the server: it
-        # runs in its own process group and the plugin's cleanup waits for it.
+        # The plugin waits for handoff. The fixture keeps the worker alive
+        # after server shutdown until it records the second turn's capture.
         excerpts = [json.loads(line) for line in selector.with_suffix(".inputs").read_text().splitlines()]
         self.assertEqual([excerpt.count(PROMPT) for excerpt in excerpts], [1, 2])
         self.assertEqual(state["captured_messages"], 4)

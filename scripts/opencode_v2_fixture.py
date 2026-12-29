@@ -93,12 +93,14 @@ class NativeOpenCode:
         return self._run({"calls": calls, "unadvertised": list(unadvertised), "extra_requests": extra_requests,
                           "auto": auto}, extra_env, 65)
 
-    def run_sessions(self, rounds):
+    def run_sessions(self, rounds, *, wait_for_capture=None):
         """Run several native turns through one private server.
 
         A round may resume a prior turn's session and may compact it first.
+        Pass (state directory, message count) to wait for the last session's
+        detached capture after the server exits, before the PID namespace closes.
         """
-        return self._run({"rounds": rounds}, None, 125)
+        return self._run({"rounds": rounds, "wait_for_capture": wait_for_capture}, None, 125)
 
     def _run(self, request, extra_env, timeout):
         from fixture_sandbox import sandbox_command
@@ -354,6 +356,17 @@ def run_isolated(binary, request):
                 for entry in request["rounds"]:
                     session = turns[entry["resume"]]["session"] if "resume" in entry else None
                     turns.append(run_server_turn(entry["calls"], url, env, session, entry.get("compact", False)))
+            if request.get("wait_for_capture"):
+                directory, expected = request["wait_for_capture"]
+                state = Path(directory) / (turns[-1]["session"] + ".json")
+                deadline = time.monotonic() + 25
+                while True:
+                    observed = json.loads(state.read_text()).get("captured_messages") if state.exists() else None
+                    if observed == expected:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(f"Expected capture of {expected} messages, observed {observed}")
+                    time.sleep(0.1)
             return turns
         finally:
             server.shutdown()
