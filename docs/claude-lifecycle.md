@@ -544,6 +544,13 @@ transcript, selects and saves. Claude Code exits without waiting for capture.
   `.cairn-no-memory` marker added after the hook drops the job. It accepts only
   jobs that a hook of its installation writes. Selection gets at least 120
   seconds, or `selector_timeout_ms` when that is longer.
+- The worker shares a 30-second grace period across checkpoint and candidate
+  reads. It starts a fresh 30-second period after selection to check proposed
+  titles for duplicates or conflicts. During each period a search or pull
+  gets up to 15 seconds, falling back to the usual five seconds as the period
+  runs out. The 150-second job deadline bounds all phases. If a title check
+  times out, the worker reports that no writes began. A write that times out
+  still has an unknown outcome.
 - `PreCompact` counts the compaction in the hook, so recall after compaction
   offers notes again before the queued capture finishes.
 - Every session start of a checked entry starts a worker when jobs wait and
@@ -681,9 +688,9 @@ record, or the directory when there are several, and marks them shown.
   Older context can be missing; the previous saved checkpoint helps continuity.
 - Selection in a hook has 35 seconds by default; a positive integer
   `selector_timeout_ms` of at most 150,000 in the memory configuration replaces
-  it. A [queued capture](#background-capture) has at least 120 seconds. Individual Cairn
-  commands have 5 seconds. Capture
-  hooks have a 150-second host timeout to cover bounded candidate reads and up to four selected writes. Capture hashes the selected dialogue and selector contract before any memory/model call. An unchanged excerpt after a confirmed save or null selection skips extraction entirely. Host compaction summaries, local-command wrappers and duplicate transcript UUIDs do not count as new work. Failed writes leave the digest unchanged so another event can retry. A changed model/selector contract also invalidates the digest. Nested lifecycle hooks and transcript persistence
+  it. A [queued capture](#background-capture) allows at least 120 seconds
+  for selection within the job deadline. Foreground memory operations and
+  individual writes have five seconds. Capture hooks have a 150-second host timeout to cover bounded candidate reads and up to four selected writes. Capture hashes the selected dialogue and selector contract before any memory/model call. An unchanged excerpt after a confirmed save or null selection skips extraction entirely. Host compaction summaries, local-command wrappers and duplicate transcript UUIDs do not count as new work. Failed writes leave the digest unchanged so another event can retry. A changed model/selector contract also invalidates the digest. Nested lifecycle hooks and transcript persistence
   are disabled for that call. Temporary working directories are removed on exit.
 - Checkpoints are at most 4,500 body bytes plus their title. Identical selected
   bodies do not create revisions. Request IDs remain stable for an identical

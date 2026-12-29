@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -40,6 +41,9 @@ type CaptureInput struct {
 	Previous           *CaptureRecord
 	Candidates         []CaptureRecord
 	Handoffs           []CaptureRecord
+	// TitleLookupUntil ends the shared grace period for checking titles
+	// after selection. The zero value keeps foreground read limits.
+	TitleLookupUntil time.Time
 }
 
 // CaptureResult retains confirmed progress when a later write fails. Workstream
@@ -98,7 +102,11 @@ type captureWrite struct {
 // record. Validation may perform Checkpoint lookups. Confirmed writes remain in
 // the result if a later write fails; the caller owns any frontend state commit.
 func (c *Client) CommitCaptureSelection(ctx context.Context, input CaptureInput) (CaptureResult, error) {
-	writes, dropped, err := c.capturePlan(ctx, input)
+	if !utf8.ValidString(c.scope.Repo) {
+		return CaptureResult{}, ErrCaptureDomain
+	}
+	reads := CaptureReads{Client: c, Until: input.TitleLookupUntil}
+	writes, dropped, err := reads.capturePlan(ctx, input)
 	if err != nil {
 		return CaptureResult{}, err
 	}
@@ -138,8 +146,8 @@ func captureCode(err error) string {
 // capturePlan validates the selection. A note whose title Cairn had to
 // repair is dropped, alone, when the repaired title would collide with
 // another note; the other notes and the checkpoint are still saved.
-func (c *Client) capturePlan(ctx context.Context, input CaptureInput) ([]captureWrite, []string, error) {
-	if !captureInputUnicode(input) || !utf8.ValidString(c.scope.Repo) {
+func (reads CaptureReads) capturePlan(ctx context.Context, input CaptureInput) ([]captureWrite, []string, error) {
+	if !captureInputUnicode(input) {
 		return nil, nil, ErrCaptureDomain
 	}
 	selection, err := parseCaptureSelection(input.Selection)
@@ -154,7 +162,7 @@ func (c *Client) capturePlan(ctx context.Context, input CaptureInput) ([]capture
 	dropped := []string{}
 	used := make(map[string]int) // key -> index of its write
 	for _, raw := range selection.notes {
-		write, key, drop, err := c.captureDurable(ctx, input.ProjectBase, raw, known)
+		write, key, drop, err := reads.captureDurable(ctx, input.ProjectBase, raw, known)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -179,7 +187,7 @@ func (c *Client) capturePlan(ctx context.Context, input CaptureInput) ([]capture
 		writes = append(writes, write)
 	}
 	if selection.checkpoint != nil {
-		write, drop, err := c.captureWorkstream(ctx, input, selection)
+		write, drop, err := reads.captureWorkstream(ctx, input, selection)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -267,7 +275,7 @@ func parseCaptureSelection(raw json.RawMessage) (captureSelection, error) {
 
 // captureDurable returns the note's write and topic key, or a reason to drop
 // only this note.
-func (c *Client) captureDurable(ctx context.Context, project string, raw json.RawMessage, known map[string]CaptureRecord) (captureWrite, string, string, error) {
+func (reads CaptureReads) captureDurable(ctx context.Context, project string, raw json.RawMessage, known map[string]CaptureRecord) (captureWrite, string, string, error) {
 	note, valid := captureObject(raw)
 	if !valid || len(note) != 4 || note["record_id"] == nil || note["kind"] == nil || note["title"] == nil || note["body"] == nil {
 		return captureWrite{}, "", "", captureRefusal("memory selection returned an invalid reusable note")
@@ -301,7 +309,7 @@ func (c *Client) captureDurable(ctx context.Context, project string, raw json.Ra
 	if !captureValidBody(write.body) {
 		return write, "", "", captureRefusal("memory selection returned invalid note fields")
 	}
-	found, oldBody, err := c.captureLookupBody(ctx, title)
+	found, oldBody, err := reads.captureLookupBody(ctx, title)
 	if err != nil {
 		return write, "", "", err
 	}
@@ -317,7 +325,7 @@ func (c *Client) captureDurable(ctx context.Context, project string, raw json.Ra
 
 // captureWorkstream returns the checkpoint's write, or a reason to drop only
 // the checkpoint.
-func (c *Client) captureWorkstream(ctx context.Context, input CaptureInput, selection captureSelection) (captureWrite, string, error) {
+func (reads CaptureReads) captureWorkstream(ctx context.Context, input CaptureInput, selection captureSelection) (captureWrite, string, error) {
 	topic, valid := captureText(selection.topic)
 	if input.ExplicitWorkstream != "" && (!valid || topic != input.ExplicitWorkstream) {
 		return captureWrite{}, "", captureRefusal("selection changed the explicitly chosen workstream")
@@ -363,7 +371,7 @@ func (c *Client) captureWorkstream(ctx context.Context, input CaptureInput, sele
 		write.noop = write.previous.Body == write.body
 		return write, "", nil
 	}
-	found, oldBody, err := c.captureLookupBody(ctx, title)
+	found, oldBody, err := reads.captureLookupBody(ctx, title)
 	if err != nil {
 		return write, "", err
 	}
@@ -378,8 +386,8 @@ func (c *Client) captureWorkstream(ctx context.Context, input CaptureInput, sele
 	return write, "", nil
 }
 
-func (c *Client) captureLookupBody(ctx context.Context, title string) (bool, string, error) {
-	raw, err := c.Checkpoint(ctx, title)
+func (reads CaptureReads) captureLookupBody(ctx context.Context, title string) (bool, string, error) {
+	raw, err := reads.CheckpointWithCache(ctx, title, CheckpointCache{})
 	if err != nil || raw == nil {
 		return false, "", err
 	}

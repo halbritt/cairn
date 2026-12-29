@@ -72,9 +72,9 @@ func TestQueuedCaptureReadWindow(t *testing.T) {
 			}
 		}
 		// The two checkpoint calls and both candidate pairs share one
-		// extension. A hard 15s deadline would drop the fourth read.
+		// extension, capped separately for each request.
 		s := time.Second
-		if want := []time.Duration{15 * s, 11 * s, 7 * s, 5 * s, 5 * s, 5 * s}; !slices.Equal(f.limits, want) {
+		if want := []time.Duration{15 * s, 15 * s, 15 * s, 15 * s, 14 * s, 10 * s}; !slices.Equal(f.limits, want) {
 			t.Fatalf("read limits %v, want %v", f.limits, want)
 		}
 		if deadline, _ := ctx.Deadline(); deadline.Sub(start) != captureJobBudget || time.Until(deadline) < captureWorkerSelector {
@@ -92,7 +92,8 @@ func TestCaptureReadTimeout(t *testing.T) {
 	}{
 		{"queued", true, 150, 6, 12, false},
 		{"foreground", false, 150, 6, 5, true},
-		{"shared", true, 150, 9, 15, true},
+		{"slow search and pull", true, 150, 9, 18, false},
+		{"single read limit", true, 150, 16, 15, true},
 		{"parent", true, 3, 6, 3, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -140,6 +141,26 @@ func TestQueuedCaptureReadCache(t *testing.T) {
 		_, err = reads.Search(ctx, "apple orchard", memoryclient.SearchOptions{Timeout: &limit})
 		if !errors.Is(err, context.DeadlineExceeded) || f.limits[1] != limit {
 			t.Fatalf("explicit timeout: %v, %v", f.limits, err)
+		}
+	})
+}
+
+func TestQueuedCaptureReadWindowDoesNotRenew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.WithValue(context.Background(), captureJobKey{}, &queuedCapture{})
+		f := &captureReadFixture{delay: 5500 * time.Millisecond}
+		reads := memoryclient.CaptureReads{Client: f, Until: captureReadUntil(ctx)}
+		for i := 0; i < 5; i++ {
+			if _, err := reads.Search(ctx, "candidate", memoryclient.SearchOptions{}); err != nil {
+				t.Fatalf("read %d: %v", i, err)
+			}
+		}
+		if _, err := reads.Search(ctx, "candidate", memoryclient.SearchOptions{}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("extension renewed: %v", err)
+		}
+		s := time.Second
+		if want := []time.Duration{15 * s, 15 * s, 15 * s, 13500 * time.Millisecond, 8 * s, 5 * s}; !slices.Equal(f.limits, want) {
+			t.Fatalf("read limits %v, want %v", f.limits, want)
 		}
 	})
 }

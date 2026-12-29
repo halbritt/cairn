@@ -19,13 +19,12 @@ import (
 	"github.com/halbritt/cairn/localapi"
 )
 
-// A slow first lookup should not discard a queued capture before its
-// selector starts. Share the first 15 seconds across all reads. Once less
-// than the ordinary per-call allowance remains, retain that allowance so a
-// series of successful reads still works. The job deadline never changes.
+// Candidates and selected titles are read in separate phases. Each gets
+// a shared grace period so time spent in the selector cannot use up the
+// allowance for title checks. The enclosing job deadline never changes.
 func captureReadUntil(ctx context.Context) time.Time {
 	if queuedRun(ctx) != nil {
-		return time.Now().Add(15 * time.Second)
+		return time.Now().Add(captureJobBudget - captureWorkerSelector)
 	}
 	return time.Time{}
 }
@@ -201,6 +200,7 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 			return nil, fail("capture could not record that its save began; nothing was saved")
 		}
 	}
+	input.TitleLookupUntil = captureReadUntil(ctx)
 	written, err := client.CommitCaptureSelection(ctx, input)
 	if written.Workstream != nil {
 		state.Set("workstream", value.Text(*written.Workstream))
@@ -218,7 +218,12 @@ func captureSelection(ctx context.Context, config, event, state *value.Value, en
 			if err.Error() == "Cairn did not confirm the selected record" {
 				return nil, fail(err.Error())
 			}
-			err = errors.Unwrap(err)
+			return nil, classify(errors.Unwrap(err))
+		}
+		// Only pre-write validation can reach this branch with a timeout.
+		// A timed-out mutation above still has an unknown outcome.
+		if queuedRun(ctx) != nil && errors.Is(err, context.DeadlineExceeded) {
+			return nil, &hookError{class: "HookError", code: "TIMEOUT", message: "timed out checking selected titles before any notes were written"}
 		}
 		return nil, classify(err)
 	}

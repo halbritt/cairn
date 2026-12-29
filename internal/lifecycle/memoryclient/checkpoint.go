@@ -10,9 +10,9 @@ import (
 	"github.com/halbritt/cairn/internal/indexview"
 )
 
-// CaptureReads applies one shared grace period to the checkpoint and
-// candidate reads before selection. The zero time keeps ordinary hook limits.
-// The caller's context always bounds each request.
+// CaptureReads shares a grace period across a group of reads. Cap any one
+// search or pull at 15 seconds and retain the ordinary timeout once the
+// grace period expires. The caller's context always bounds the operation.
 type CaptureReads struct {
 	Client interface {
 		Search(context.Context, string, SearchOptions) (indexview.View, error)
@@ -22,7 +22,7 @@ type CaptureReads struct {
 }
 
 func (r CaptureReads) timeout() time.Duration {
-	return max(callTimeout, time.Until(r.Until))
+	return max(callTimeout, min(15*time.Second, time.Until(r.Until)))
 }
 
 func (r CaptureReads) Search(ctx context.Context, query string, options SearchOptions) (indexview.View, error) {

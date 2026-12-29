@@ -51,6 +51,11 @@ the saved offset, counts all its dialogue as new. A failed capture leaves the ma
 it was, so the next Stop retries. A Stop continuation (`stop_hook_active`) is
 not treated as a new boundary.
 
+The worker checks the selected note and handoff titles before writing.
+These checks get a fresh read allowance after the selector finishes, under
+the original job deadline. A timeout during this check leaves all proposed
+writes unstarted. A timeout during a write leaves its outcome unconfirmed.
+
 Codex can send the parent's session ID when a spawned thread compacts its
 own rollout. The background hook leaves the parent's queued save and
 compaction count untouched when the child agent ID and type, rollout name
