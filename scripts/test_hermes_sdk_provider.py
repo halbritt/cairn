@@ -537,6 +537,98 @@ class CairnSDKProviderTests(unittest.TestCase):
         self.assertIn('discarded', COMMANDS_MOD.command(cmd_ctx, 'discard'))
         self.assertFalse(CONTROLS_MOD.read_control(self.home, provider.control_key)['pending'])
 
+    def test_exit_deduplicates_on_session_end_before_sync_turn_and_handles_one_shot_cli(self):
+        # One-shot CLI exits: on_session_end runs BEFORE the queued sync_turn drains.
+        provider = self._make_provider('sess-oneshot')
+        messages = [
+            {'role': 'user', 'content': 'Remember the north orchard.', 'api_content': 'RECALLED_SIDECAR'},
+            {'role': 'assistant', 'content': 'Noted.'},
+        ]
+        provider.on_turn_start(1, 'Remember the north orchard.')
+        # Empty on_session_end([]) must be a no-op and leave capture_pending intact.
+        provider.on_session_end([])
+        self.assertTrue(provider.capture_pending)
+        # Real on_session_end(messages) captures the last turn even though sync_turn has not run yet.
+        provider.on_session_end(messages)
+        self.assertFalse(provider.capture_pending)
+        # Queued sync_turn then runs with the same dialogue -> deduplicated (no second SessionEnd!).
+        provider.sync_turn('Remember the north orchard.', 'Noted.', session_id='sess-oneshot', messages=messages)
+        calls = read_calls(self.log_path)
+        session_ends = [c for c in calls if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(session_ends), 1)
+        self.assertNotIn('RECALLED_SIDECAR', self.log_path.read_text(encoding='utf-8'))
+
+        # If one-shot CLI capture fails at exit, it is left pending (never silently dropped).
+        self.responses['SessionEnd'] = {'returncode': 1, 'stderr': 'PRIVATE'}
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+        failed_provider = self._make_provider('sess-oneshot-fail')
+        failed_provider.on_turn_start(1, 'Save this decision.')
+        with self.assertLogs(PROVIDER_MOD.logger, level='WARNING'):
+            failed_provider.on_session_end([
+                {'role': 'user', 'content': 'Save this decision.'},
+                {'role': 'assistant', 'content': 'Saved.'},
+            ])
+        record = CONTROLS_MOD.read_control(self.home, failed_provider.control_key)
+        self.assertTrue(failed_provider.capture_pending)
+        self.assertTrue(record['pending'])
+        # Empty on_session_end([]) does not clobber the pending failure.
+        failed_provider.on_session_end([])
+        self.assertTrue(failed_provider.capture_pending)
+
+    def test_retry_fails_closed_when_redacted_digest_differs_from_raw_history(self):
+        provider = self._make_provider('sess-redact')
+        self.responses['SessionEnd'] = {'returncode': 1, 'stderr': 'err'}
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+        redacted_history = [
+            {'role': 'user', 'content': 'Token is [REDACTED].'},
+            {'role': 'assistant', 'content': 'Understood.'},
+        ]
+        raw_db_history = [
+            {'role': 'user', 'content': 'Token is sk-live-secret-9999.'},
+            {'role': 'assistant', 'content': 'Understood.'},
+        ]
+        with self.assertLogs(PROVIDER_MOD.logger, level='WARNING'):
+            provider.sync_turn('Token is [REDACTED].', 'Understood.', session_id='sess-redact', messages=redacted_history)
+        before_calls = len(read_calls(self.log_path))
+        cmd_ctx = types.SimpleNamespace(
+            services=types.SimpleNamespace(profile_home=self.home),
+            platform='cli',
+            session_id='sess-redact',
+            session_key='',
+        )
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=raw_db_history):
+            out = COMMANDS_MOD.command(cmd_ctx, 'retry')
+        self.assertIn('no longer in active history', out)
+        # Nothing was sent to the engine on digest mismatch.
+        self.assertEqual(len(read_calls(self.log_path)), before_calls)
+
+    def test_late_recall_from_earlier_turn_is_never_served_to_later_turn(self):
+        # Turn 1 recall finishes late AFTER turn 2 has already started.
+        self.responses['UserPromptSubmit'] = [
+            {'delay': 0.25, 'response': {'hookSpecificOutput': {'additionalContext': 'STALE_TURN_1_RECALL'}}},
+            {'delay': 0.0, 'response': {'hookSpecificOutput': {'additionalContext': ''}}},
+        ]
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+        provider = self._make_provider('sess-late')
+        t1 = threading.Thread(target=provider.on_turn_start, args=(1, 'First question about orchard'))
+        t1.start()
+        time.sleep(0.05)
+        # Turn 2 starts (trivial or empty recall) while turn 1 recall is still running.
+        provider.on_turn_start(2, 'Second question with no recall')
+        t1.join(timeout=3)
+        # Turn 2 must NEVER receive turn 1's late recall.
+        self.assertEqual(provider.prefetch('Second question with no recall', session_id='sess-late'), '')
+        self.assertIsNone(provider.recall_status())
+
+        # Also: unconsumed turn 1 recall must not leak into turn 2 when turn 2 is trivial.
+        self.responses['UserPromptSubmit'] = {
+            'response': {'hookSpecificOutput': {'additionalContext': 'UNCONSUMED_TURN_3_RECALL'}}
+        }
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+        provider.on_turn_start(3, 'Third question')
+        provider.on_turn_start(4, 'thanks')
+        self.assertEqual(provider.prefetch('thanks', session_id='sess-late'), '')
+
 
 def _native_compaction_parity_check() -> None:
     """Assert 100% parity between engine.is_compaction_summary_message and Hermes core."""

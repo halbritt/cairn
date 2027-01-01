@@ -46,6 +46,8 @@ class CairnProvider(MemoryProvider):
         self._last_recall_status: RecallStatus | None = None
         self._last_turn_number: int | None = None
         self._turn_session_id = ''
+        self._turn_generation = 0
+        self._last_captured_key: tuple[str, str] | None = None
         self.platform = 'cli'
         self.gateway_session_key = ''
         self.control_key = ''
@@ -203,12 +205,14 @@ class CairnProvider(MemoryProvider):
         return is_memory_active(self.cwd(), self.binding, enabled=self.enabled and not self._closed)
 
     def discard_dialogue(self, disabled: bool = True) -> None:
+        self._turn_generation += 1
         self.context = ''
         self._pending_recall_count = 0
         self._last_recall_status = None
         self.last_dialogue = []
         self.pending_dialogue = None
         self.capture_pending = False
+        self._last_captured_key = None
         if disabled:
             self.update_control(pending=False, last_capture=dict(outcome='disabled', at=time.time()))
 
@@ -277,6 +281,51 @@ class CairnProvider(MemoryProvider):
                 except Exception:
                     pass
 
+    def _run_recall(self, session_id: str, prompt: str, source: str) -> dict[str, Any] | None:
+        """Run UserPromptSubmit without holding self.lock across the subprocess so a late
+        recall never blocks a subsequent turn and can be discarded via _turn_generation."""
+        with self.lock:
+            if not self.active():
+                return None
+            if isinstance(self.config, dict) and self.config.get('id') and 'UserPromptSubmit' not in self.config.get('commands', {}):
+                return None
+            cwd = self.cwd()
+            binding = dict(self.binding) if isinstance(self.binding, dict) else None
+            config = self.config
+        started = time.monotonic()
+        try:
+            payload: dict[str, Any] = dict(hook_event_name='UserPromptSubmit', session_id=session_id, cwd=cwd,
+                                           prompt=prompt, source=source)
+            if binding:
+                payload.update(binding)
+            command, timeout = engine_command(config, 'UserPromptSubmit')
+            if isinstance(config, dict) and config.get('id'):
+                payload['hook_event_name'] = command[-1]
+            process = run_engine(command, payload, timeout=timeout)
+            if process.returncode:
+                raise RuntimeError('memory operation failed; selected save or retrieval not confirmed')
+            result = json.loads(process.stdout)
+            if not isinstance(result, dict):
+                raise ValueError('invalid engine response')
+            status = result.get('cairn_status', {})
+            if isinstance(status, dict) and 'last_recall' in status:
+                self.update_control(last_recall=dict(status['last_recall'], seconds=time.monotonic() - started))
+            if isinstance(status, dict) and status.get('workstream'):
+                self.update_control(workstream=status['workstream'])
+            logger.info('Cairn UserPromptSubmit completed in %.3fs', time.monotonic() - started)
+            self.show_warning(result)
+            return result
+        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, RuntimeError):
+            warning = 'Cairn UserPromptSubmit failed or timed out; use explicit memory tools or retry the checkpoint.'
+            logger.warning(warning)
+            self.update_control(last_recall=dict(outcome='failed', seconds=time.monotonic() - started, at=time.time()))
+            if callable(self.warning_callback):
+                try:
+                    self.warning_callback(warning)
+                except Exception:
+                    pass
+            return None
+
     def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
         with self.lock:
             if self._closed:
@@ -287,8 +336,11 @@ class CairnProvider(MemoryProvider):
                 and self._turn_session_id == self.session_id
             ):
                 return
+            self._turn_generation += 1
+            my_gen = self._turn_generation
+            my_session_id = self.session_id
             self._last_turn_number = turn_number
-            self._turn_session_id = self.session_id
+            self._turn_session_id = my_session_id
             self.context = ''
             self._pending_recall_count = 0
             self._last_recall_status = None
@@ -300,10 +352,10 @@ class CairnProvider(MemoryProvider):
                 self.discard_dialogue()
                 return
             self.capture_pending = True
-            if self.session_id not in self._started_sessions:
+            if my_session_id not in self._started_sessions:
                 if self._supports_session_start():
                     self.invoke('SessionStart', source='startup', prompt='')
-                self._started_sessions.add(self.session_id)
+                self._started_sessions.add(my_session_id)
             prompt = message if isinstance(message, str) else ''
             # Hermes skips prefetch() for trivial prompts (including bare "continue").
             # Skip UserPromptSubmit here so cairn-controls can handle bare "continue"
@@ -311,7 +363,18 @@ class CairnProvider(MemoryProvider):
             if is_trivial_prompt(prompt):
                 return
             source = 'resume' if is_resume_prompt(prompt) else ''
+            use_invoke_override = type(self).invoke is not CairnProvider.invoke or 'invoke' in self.__dict__
+
+        # Run recall without holding self.lock when using the default invoke path so a
+        # late recall cannot block or leak into a newer turn.
+        if use_invoke_override:
             result = self.invoke('UserPromptSubmit', prompt=prompt, source=source) or {}
+        else:
+            result = self._run_recall(my_session_id, prompt, source) or {}
+
+        with self.lock:
+            if self._closed or self._turn_generation != my_gen or self.session_id != my_session_id:
+                return
             context = result.get('hookSpecificOutput', {}).get('additionalContext', '')
             if isinstance(context, str) and context and len(context.encode('utf-8')) <= CONTEXT_BYTES:
                 self.context = context
@@ -363,15 +426,25 @@ class CairnProvider(MemoryProvider):
             if isinstance(messages, list):
                 for event_name, fields in extract_turn_tool_observations(messages):
                     self.invoke(event_name, **fields)
-                self.last_dialogue = self.selected_dialogue(messages)
+                target_dialogue = self.selected_dialogue(messages)
             else:
                 fallback = []
                 if isinstance(user_content, str) and user_content.strip():
                     fallback.append({'role': 'user', 'content': user_content})
                 if isinstance(assistant_content, str) and assistant_content.strip():
                     fallback.append({'role': 'assistant', 'content': assistant_content})
-                self.last_dialogue = self.selected_dialogue(fallback)
-            self.capture_result(self.invoke('SessionEnd', messages=self.last_dialogue))
+                target_dialogue = self.selected_dialogue(fallback)
+            self.last_dialogue = target_dialogue
+            capture_key = (self.session_id, dialogue_digest(target_dialogue))
+            if self._last_captured_key == capture_key:
+                # Already captured (e.g. on_session_end ran before shutdown drained sync_turn).
+                self.capture_pending = False
+                self.pending_dialogue = None
+                return
+            result = self.invoke('SessionEnd', messages=target_dialogue)
+            self.capture_result(result, messages=target_dialogue)
+            if result is not None:
+                self._last_captured_key = capture_key
 
     def on_pre_compress(self, messages: list[dict[str, Any]]) -> str:
         with self.lock:
@@ -381,9 +454,12 @@ class CairnProvider(MemoryProvider):
             if not self.active():
                 self.discard_dialogue()
                 return ''
+            self._turn_generation += 1
             self.last_dialogue = self.selected_dialogue(messages)
             result = self.invoke('PreCompact', messages=self.last_dialogue)
             self.capture_result(result)
+            if result is not None:
+                self._last_captured_key = (self.session_id, dialogue_digest(self.last_dialogue))
             if self._supports_session_start():
                 self.invoke('SessionStart', source='compact', prompt='')
                 self._started_sessions.add(self.session_id)
@@ -418,18 +494,33 @@ class CairnProvider(MemoryProvider):
             if not self.active():
                 self.discard_dialogue()
                 return
-            snapshot = self.selected_dialogue(messages)
+            snapshot = self.selected_dialogue(messages or [])
             # /new's queued old-session callback may arrive after /resume or a
             # new owner turn. Completed turns already saved synchronously; only
-            # retry the current pending turn, never rebind old text to a new ID.
+            # capture/retry the current pending turn, never rebind old text to a new ID.
             if self.compaction_attempted:
                 snapshot = self.last_dialogue
-            if self.capture_pending and self.last_dialogue and snapshot[:len(self.last_dialogue)] == self.last_dialogue:
-                if self._already_resolved_externally(snapshot):
-                    self.capture_pending = False
-                    self.pending_dialogue = None
-                    return
-                self.capture_result(self.invoke('SessionEnd', messages=snapshot))
+            if not self.capture_pending or not snapshot:
+                return
+            # When sync_turn has not run yet (e.g. one-shot CLI exiting before the
+            # background sync worker runs), last_dialogue is still empty; capture
+            # the non-empty snapshot so the last turn is never silently dropped.
+            if self.last_dialogue and snapshot[:len(self.last_dialogue)] != self.last_dialogue:
+                return
+            capture_key = (self.session_id, dialogue_digest(snapshot))
+            if self._last_captured_key == capture_key:
+                self.capture_pending = False
+                self.pending_dialogue = None
+                return
+            if self._already_resolved_externally(snapshot):
+                self.capture_pending = False
+                self.pending_dialogue = None
+                return
+            self.last_dialogue = snapshot
+            result = self.invoke('SessionEnd', messages=snapshot)
+            self.capture_result(result, messages=snapshot)
+            if result is not None:
+                self._last_captured_key = capture_key
 
     def on_session_switch(
         self,
@@ -441,6 +532,7 @@ class CairnProvider(MemoryProvider):
         **kwargs: Any,
     ) -> None:
         with self.lock:
+            self._turn_generation += 1
             self.session_ids = [s for s in self.session_ids if s != new_session_id][-31:] + [new_session_id]
             self.session_id = new_session_id
             self.context = ''
@@ -453,6 +545,7 @@ class CairnProvider(MemoryProvider):
                 self.pending_dialogue = None
                 self.capture_pending = False
                 self.compaction_attempted = False
+                self._last_captured_key = None
             elif kwargs.get('reason') == 'compression':
                 if not self.compaction_attempted:
                     self._started_sessions.discard(new_session_id)

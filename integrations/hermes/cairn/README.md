@@ -68,3 +68,10 @@ the collection name, and the local selector executable.
   skips non-primary contexts (`subagent`, `cron`, `flush`, `auxiliary`) as well
   as profiles/directories with `CAIRN_LIFECYCLE_DISABLED=1`,
   `CAIRN_LIFECYCLE_CHILD=1`, or `.cairn-no-memory`.
+- **Hermes SDK recall persistence (`api_content`):** Under `hermes_sdk`, recall
+  returned from `MemoryProvider.prefetch()` (and resume recall returned from
+  `cairn-controls`'s `turn.before_start` hook) is persisted by Hermes in the
+  turn's user row `api_content` sidecar and replayed on later requests for that
+  turn, whereas the legacy `llm_request` middleware injected context per
+  request without storing it. Cairn capture continues to ignore `api_content`
+  so recalled notes are never re-captured as user dialogue.
