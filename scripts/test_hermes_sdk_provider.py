@@ -307,6 +307,10 @@ class CairnSDKProviderTests(unittest.TestCase):
         self.addCleanup(provider.shutdown)
         return provider
 
+    def _set_responses(self, **overrides):
+        self.responses.update(overrides)
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+
     def test_sdk_plugin_declaration_and_fresh_instances(self):
         self.assertFalse(hasattr(INIT_MOD, 'register'))
         self.assertIsNotNone(INIT_MOD.plugin.memory_factory)
@@ -865,6 +869,201 @@ class CairnSDKProviderTests(unittest.TestCase):
         self.assertTrue(COMMANDS_MOD._cairn_provider_selected(yaml_home))
         (yaml_home / 'config.yaml').write_text('memory:\n  provider: honcho\n', encoding='utf-8')
         self.assertFalse(COMMANDS_MOD._cairn_provider_selected(yaml_home))
+
+    def test_failed_late_sync_turn_is_retryable_and_never_overwrites_newer_pending(self):
+        # Repro for round 2 regression: turn in s1 -> switch to s2 -> queued sync_turn(s1) fails.
+        provider = self._make_provider('s1', platform='slack', gateway_session_key='gsk-late-retry')
+        s1_dir = self.root / 'work-s1'
+        s2_dir = self.root / 'work-s2'
+        s1_dir.mkdir(mode=0o700)
+        s2_dir.mkdir(mode=0o700)
+        with CONTROLS_MOD.change_control(self.home, provider.control_key) as rec:
+            rec['session_cwds'] = {'s1': str(s1_dir), 's2': str(s2_dir)}
+
+        s1_msgs = [
+            {'role': 'user', 'content': 'Decision in s1'},
+            {'role': 'assistant', 'content': 'Recorded for s1.'},
+        ]
+        s2_msgs = [
+            {'role': 'user', 'content': 'Decision in s2'},
+            {'role': 'assistant', 'content': 'Recorded for s2.'},
+        ]
+
+        provider.on_turn_start(1, 'Decision in s1')
+        provider.on_session_switch('s2')
+        self.assertEqual(provider.session_id, 's2')
+
+        # Fail SessionEnd for late s1 sync_turn.
+        self._set_responses(SessionEnd={'returncode': 1, 'stderr': 'transient outage'})
+        provider.sync_turn('Decision in s1', 'Recorded for s1.', session_id='s1', messages=s1_msgs)
+
+        # Provider's current-session (s2) state must remain untouched.
+        self.assertEqual(provider.session_id, 's2')
+        self.assertEqual(provider.last_dialogue, [])
+        self.assertIsNone(provider.pending_dialogue)
+        self.assertFalse(provider.capture_pending)
+
+        # Control record must preserve s1's pending capture (session_id, cwd, digest).
+        rec = CONTROLS_MOD.read_control(self.home, provider.control_key)
+        self.assertTrue(rec['pending'])
+        self.assertEqual(rec['session_id'], 's1')
+        self.assertEqual(rec['cwd'], str(s1_dir))
+        self.assertEqual(rec['pending_digest'], CONTROLS_MOD.dialogue_digest(ENGINE_MOD.selected_dialogue(s1_msgs)))
+
+        # A subsequent successful save in s2 preserves s1's unconfirmed pending capture.
+        self._set_responses(SessionEnd={'response': {'cairn_status': {'last_capture': {'outcome': 'saved', 'records': ['rec-s2']}}}})
+        provider.on_turn_start(1, 'Decision in s2')
+        provider.sync_turn('Decision in s2', 'Recorded for s2.', session_id='s2', messages=s2_msgs)
+        rec = CONTROLS_MOD.read_control(self.home, provider.control_key)
+        self.assertTrue(rec['pending'])
+        self.assertEqual(rec['session_id'], 's1')
+        self.assertEqual(rec['cwd'], str(s1_dir))
+
+        # /cairn retry then saves s1 under s1 with s1's cwd and clears pending.
+        self._set_responses(SessionEnd={'response': {'cairn_status': {'last_capture': {'outcome': 'saved', 'records': ['rec-s1-retry']}}}})
+        before = len(read_calls(self.log_path))
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=s1_msgs) as read_hist:
+            out = COMMANDS_MOD.retry(self.home, provider.control_key)
+        read_hist.assert_called_once_with(self.home, 's1')
+        self.assertIn('Pending: no.', out)
+        retry_calls = [c['payload'] for c in read_calls(self.log_path)[before:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(retry_calls), 1)
+        self.assertEqual(retry_calls[0]['session_id'], 's1')
+        self.assertEqual(retry_calls[0]['cwd'], str(s1_dir))
+        self.assertFalse(CONTROLS_MOD.read_control(self.home, provider.control_key)['pending'])
+
+        # Guard: if s2 itself fails and holds the pending slot, a late s1 failure or
+        # success must NOT overwrite or clear s2's pending capture.
+        s2_msgs_2 = [
+            {'role': 'user', 'content': 'Second s2 turn'},
+            {'role': 'assistant', 'content': 'Second s2 reply.'},
+        ]
+        s1_msgs_late = [
+            {'role': 'user', 'content': 'Stale s1 turn'},
+            {'role': 'assistant', 'content': 'Stale s1 reply.'},
+        ]
+        self._set_responses(SessionEnd={'returncode': 1, 'stderr': 's2 failed'})
+        provider.on_turn_start(2, 'Second s2 turn')
+        provider.sync_turn('Second s2 turn', 'Second s2 reply.', session_id='s2', messages=s2_msgs_2)
+        s2_digest = CONTROLS_MOD.dialogue_digest(ENGINE_MOD.selected_dialogue(s2_msgs_2))
+        rec = CONTROLS_MOD.read_control(self.home, provider.control_key)
+        self.assertTrue(rec['pending'])
+        self.assertEqual(rec['session_id'], 's2')
+        self.assertEqual(rec['pending_digest'], s2_digest)
+
+        # Late s1 failure must not clobber s2's pending capture.
+        provider.sync_turn('Stale s1 turn', 'Stale s1 reply.', session_id='s1', messages=s1_msgs_late)
+        rec = CONTROLS_MOD.read_control(self.home, provider.control_key)
+        self.assertTrue(rec['pending'])
+        self.assertEqual(rec['session_id'], 's2')
+        self.assertEqual(rec['pending_digest'], s2_digest)
+
+        # Late s1 success must not clear s2's pending capture either.
+        self._set_responses(SessionEnd={'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}}})
+        provider.sync_turn('Stale s1 turn', 'Stale s1 reply.', session_id='s1', messages=s1_msgs_late)
+        rec = CONTROLS_MOD.read_control(self.home, provider.control_key)
+        self.assertTrue(rec['pending'])
+        self.assertEqual(rec['session_id'], 's2')
+        self.assertEqual(rec['pending_digest'], s2_digest)
+
+    def test_prefetch_adoption_preserves_and_records_s1_pending_capture(self):
+        # Path 1: prefetch adopts s2 before queued sync_turn(s1) fails -> s1 is recorded pending.
+        provider = self._make_provider('s1', platform='slack', gateway_session_key='gsk-adopt-pending')
+        s1_msgs = [{'role': 'user', 'content': 's1 before /new'}, {'role': 'assistant', 'content': 's1 answer'}]
+        s2_msgs = [{'role': 'user', 'content': 's2 after /new'}, {'role': 'assistant', 'content': 's2 answer'}]
+
+        provider.on_turn_start(1, 's2 after /new')
+        recalled = provider.prefetch('s2 after /new', session_id='s2')
+        self.assertEqual(recalled, 'Cairn note: keep PostgreSQL operational store.')
+        self.assertEqual(provider.session_id, 's2')
+        self.assertIsNone(provider.pending_dialogue)
+
+        self._set_responses(SessionEnd={'returncode': 1, 'stderr': 'late s1 fail'})
+        provider.sync_turn('s1 before /new', 's1 answer', session_id='s1', messages=s1_msgs)
+        rec = CONTROLS_MOD.read_control(self.home, provider.control_key)
+        self.assertTrue(rec['pending'])
+        self.assertEqual(rec['session_id'], 's1')
+        self.assertEqual(provider.session_id, 's2')
+        self.assertTrue(provider.capture_pending)
+
+        # s2 saves successfully; s1's pending capture remains retryable.
+        self._set_responses(SessionEnd={'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}}})
+        provider.sync_turn('s2 after /new', 's2 answer', session_id='s2', messages=s2_msgs)
+        rec = CONTROLS_MOD.read_control(self.home, provider.control_key)
+        self.assertTrue(rec['pending'])
+        self.assertEqual(rec['session_id'], 's1')
+
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=s1_msgs) as read_hist:
+            out = COMMANDS_MOD.retry(self.home, provider.control_key)
+        read_hist.assert_called_once_with(self.home, 's1')
+        self.assertIn('Pending: no.', out)
+
+        # Path 2: s1 already failed (pending_dialogue populated), then prefetch adopts s3
+        # (clearing provider.pending_dialogue), then s3 saves -> s2's prior pending stays intact.
+        self._set_responses(SessionEnd={'returncode': 1, 'stderr': 's2 failed before adopt'})
+        s2_fail_msgs = [{'role': 'user', 'content': 's2 fail'}, {'role': 'assistant', 'content': 's2 fail reply'}]
+        provider.on_turn_start(2, 's2 fail')
+        provider.sync_turn('s2 fail', 's2 fail reply', session_id='s2', messages=s2_fail_msgs)
+        self.assertIsNotNone(provider.pending_dialogue)
+        self.assertTrue(CONTROLS_MOD.read_control(self.home, provider.control_key)['pending'])
+
+        # Turn in s3 races ahead of on_session_switch('s3'); prefetch adopts s3 and clears pending_dialogue.
+        provider.on_turn_start(1, 's3 question')
+        self.assertEqual(provider.prefetch('s3 question', session_id='s3'), 'Cairn note: keep PostgreSQL operational store.')
+        self.assertEqual(provider.session_id, 's3')
+        self.assertIsNone(provider.pending_dialogue)
+
+        # s3 succeeds, but s2's pending capture in the control record is still intact for /cairn retry.
+        self._set_responses(SessionEnd={'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}}})
+        provider.sync_turn('s3 question', 's3 answer', session_id='s3',
+                           messages=[{'role': 'user', 'content': 's3 question'}, {'role': 'assistant', 'content': 's3 answer'}])
+        rec = CONTROLS_MOD.read_control(self.home, provider.control_key)
+        self.assertTrue(rec['pending'])
+        self.assertEqual(rec['session_id'], 's2')
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=s2_fail_msgs) as read_hist:
+            out = COMMANDS_MOD.retry(self.home, provider.control_key)
+        read_hist.assert_called_once_with(self.home, 's2')
+        self.assertIn('Pending: no.', out)
+
+    def test_prefetch_rerun_deadline_starts_before_acquiring_lock(self):
+        provider = self._make_provider('s1', platform='slack', gateway_session_key='gsk-deadline')
+        provider.on_turn_start(1, 'Question needing rerun')
+
+        # Hold provider.lock long enough to exhaust a 0.6s rerun budget (rem < 0.5s after lock).
+        lock_held = threading.Event()
+        release_lock = threading.Event()
+
+        def hold_lock():
+            with provider.lock:
+                lock_held.set()
+                release_lock.wait(timeout=2.0)
+
+        holder = threading.Thread(target=hold_lock)
+        holder.start()
+        self.assertTrue(lock_held.wait(timeout=1.0))
+
+        before = len(read_calls(self.log_path))
+        result_box = []
+        caller_started = threading.Event()
+
+        def call_prefetch():
+            with patch.object(PROVIDER_MOD, 'PREFETCH_RERUN_TIMEOUT', 0.6):
+                caller_started.set()
+                result_box.append(provider.prefetch('Question needing rerun', session_id='s2'))
+
+        caller = threading.Thread(target=call_prefetch)
+        caller.start()
+        self.assertTrue(caller_started.wait(timeout=1.0))
+        time.sleep(0.25)  # Leaves <= 0.35s < 0.5s minimum budget once lock is released.
+        release_lock.set()
+        caller.join(timeout=2.0)
+        holder.join(timeout=2.0)
+
+        self.assertEqual(result_box, [''])
+        self.assertEqual(provider.session_id, 's2')
+        # Because the deadline started on entry (before lock wait), no UserPromptSubmit ran.
+        after_events = [c['payload']['hook_event_name'] for c in read_calls(self.log_path)[before:]]
+        self.assertNotIn('UserPromptSubmit', after_events)
 
 
 def _native_compaction_parity_check() -> None:

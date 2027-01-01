@@ -242,13 +242,21 @@ def retry(home: Path, key: str, *, event_name: str = 'SessionEnd') -> str:
         messages=snapshot,
     )
     with change_control(home, key) as updated:
-        updated.update(
-            pending=result is None,
-            session_id=session_id,
-            cwd=cwd,
-            platform=record.get('platform', 'cli'),
-            pending_digest=dialogue_digest(snapshot),
+        existing_session = updated.get('session_id')
+        other_session_pending = (
+            bool(updated.get('pending'))
+            and isinstance(existing_session, str)
+            and bool(existing_session)
+            and existing_session != session_id
         )
+        if not other_session_pending:
+            updated.update(
+                pending=result is None,
+                session_id=session_id,
+                cwd=cwd,
+                platform=record.get('platform', 'cli'),
+                pending_digest=dialogue_digest(snapshot),
+            )
     return describe_status(read_control(home, key))
 
 

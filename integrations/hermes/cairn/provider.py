@@ -205,18 +205,64 @@ class CairnProvider(MemoryProvider):
         except (OSError, ValueError):
             logger.warning('Cairn status could not be stored; memory outcome is unavailable in /cairn status')
 
-    def capture_result(self, result: dict[str, Any] | None, messages: list[dict[str, str]] | None = None) -> None:
+    def capture_result(
+        self,
+        result: dict[str, Any] | None,
+        messages: list[dict[str, str]] | None = None,
+        *,
+        session_id: str | None = None,
+    ) -> None:
+        target_session = session_id if session_id is not None else self.session_id
+        is_current = target_session == self.session_id
         attempted = self.last_dialogue if messages is None else messages
-        self.capture_pending = result is None
-        self.pending_dialogue = list(attempted) if result is None else None
-        digest_source = self.pending_dialogue if self.pending_dialogue is not None else self.last_dialogue
-        self.update_control(
-            pending=self.capture_pending,
-            session_id=self.session_id,
-            cwd=self.cwd(),
-            platform=self.platform,
-            pending_digest=dialogue_digest(digest_source),
-        )
+        failed = result is None
+        if is_current:
+            self.capture_pending = failed
+            self.pending_dialogue = list(attempted) if failed else None
+            digest_source = self.pending_dialogue if self.pending_dialogue is not None else self.last_dialogue
+        else:
+            digest_source = attempted
+        digest = dialogue_digest(digest_source)
+        target_cwd = self.cwd(target_session)
+        if self.home is None or not self.control_key:
+            return
+        try:
+            with change_control(self.home, self.control_key) as record:
+                existing_pending = bool(record.get('pending'))
+                existing_session = record.get('session_id')
+                other_session_pending = (
+                    existing_pending
+                    and isinstance(existing_session, str)
+                    and bool(existing_session)
+                    and existing_session != target_session
+                )
+                if failed:
+                    # The control record holds one pending capture: never let a late
+                    # non-current session overwrite a pending capture for another session.
+                    if not is_current and other_session_pending:
+                        return
+                    record.update(
+                        pending=True,
+                        session_id=target_session,
+                        cwd=target_cwd,
+                        platform=self.platform,
+                        pending_digest=digest,
+                    )
+                else:
+                    # Preserve an unconfirmed pending capture belonging to another session
+                    # until it is retried, discarded, or replaced by a current-session failure.
+                    if other_session_pending:
+                        return
+                    if is_current or (existing_pending and existing_session == target_session):
+                        record.update(
+                            pending=False,
+                            session_id=target_session,
+                            cwd=target_cwd,
+                            platform=self.platform,
+                            pending_digest=digest,
+                        )
+        except (OSError, ValueError):
+            logger.warning('Cairn status could not be stored; memory outcome is unavailable in /cairn status')
 
     def cwd(self, session_id: str | None = None) -> str:
         sid = session_id if session_id is not None else self.session_id
@@ -238,7 +284,22 @@ class CairnProvider(MemoryProvider):
         self.capture_pending = False
         self._captured_digests.pop(self.session_id, None)
         if disabled:
-            self.update_control(pending=False, last_capture=dict(outcome='disabled', at=time.time()))
+            if self.home is None or not self.control_key:
+                return
+            try:
+                with change_control(self.home, self.control_key) as record:
+                    existing_session = record.get('session_id')
+                    other_session_pending = (
+                        bool(record.get('pending'))
+                        and isinstance(existing_session, str)
+                        and bool(existing_session)
+                        and existing_session != self.session_id
+                    )
+                    if not other_session_pending:
+                        record['pending'] = False
+                    record['last_capture'] = dict(outcome='disabled', at=time.time())
+            except (OSError, ValueError):
+                logger.warning('Cairn status could not be stored; memory outcome is unavailable in /cairn status')
 
     def engine_command(self, event: str) -> tuple[list[str], int]:
         return engine_command(self.config, event)
@@ -248,9 +309,9 @@ class CairnProvider(MemoryProvider):
         event: str,
         *,
         session_id: str | None = None,
-        timeout_cap: int | None = None,
+        timeout_cap: float | None = None,
         fields: dict[str, Any],
-    ) -> tuple[list[str], dict[str, Any], int] | None:
+    ) -> tuple[list[str], dict[str, Any], int | float] | None:
         self.load_context()
         target_session = session_id if session_id is not None else self.session_id
         if not self.active(target_session):
@@ -264,16 +325,17 @@ class CairnProvider(MemoryProvider):
         command, timeout = self.engine_command(event)
         if isinstance(self.config, dict) and self.config.get('id'):
             payload['hook_event_name'] = command[-1]
+        effective_timeout: int | float = timeout
         if timeout_cap is not None:
-            timeout = max(1, min(timeout, timeout_cap))
-        return command, payload, timeout
+            effective_timeout = max(0.5, min(float(timeout), float(timeout_cap)))
+        return command, payload, effective_timeout
 
     def _execute_engine_call(
         self,
         event: str,
         command: list[str],
         payload: dict[str, Any],
-        timeout: int,
+        timeout: int | float,
         started: float,
     ) -> dict[str, Any] | None:
         process = run_engine(command, payload, timeout=timeout)
@@ -311,7 +373,7 @@ class CairnProvider(MemoryProvider):
         *,
         session_id: str | None = None,
         hold_lock: bool = True,
-        timeout_cap: int | None = None,
+        timeout_cap: float | None = None,
         **fields: Any,
     ) -> dict[str, Any] | None:
         started = time.monotonic()
@@ -416,6 +478,7 @@ class CairnProvider(MemoryProvider):
                 self._pending_recall_count = count
 
     def prefetch(self, query: str, *, session_id: str = '') -> str:
+        deadline = time.monotonic() + PREFETCH_RERUN_TIMEOUT
         rerun_prompt = ''
         rerun_gen = 0
         with self.lock:
@@ -460,14 +523,13 @@ class CairnProvider(MemoryProvider):
 
         if not rerun_prompt or is_trivial_prompt(rerun_prompt):
             return ''
-        deadline = time.monotonic() + PREFETCH_RERUN_TIMEOUT
         with self.lock:
             needs_start = session_id not in self._started_sessions and self._supports_session_start()
         if needs_start:
             rem = deadline - time.monotonic()
             if rem >= 1.0:
                 self.invoke('SessionStart', session_id=session_id, hold_lock=False,
-                            timeout_cap=max(1, int(rem)), source='startup', prompt='')
+                            timeout_cap=rem, source='startup', prompt='')
                 with self.lock:
                     self._started_sessions.add(session_id)
         rem = deadline - time.monotonic()
@@ -475,7 +537,7 @@ class CairnProvider(MemoryProvider):
             return ''
         source = 'resume' if is_resume_prompt(rerun_prompt) else ''
         result = self.invoke('UserPromptSubmit', session_id=session_id, hold_lock=False,
-                             timeout_cap=max(1, int(rem)), prompt=rerun_prompt, source=source)
+                             timeout_cap=rem, prompt=rerun_prompt, source=source)
         context, count = self._extract_recall(result)
         with self.lock:
             if self._closed or self._turn_generation != rerun_gen or self.session_id != session_id:
@@ -534,7 +596,7 @@ class CairnProvider(MemoryProvider):
                 self._record_captured(target_session, digest)
             if is_current:
                 self.last_dialogue = target_dialogue
-                self.capture_result(result, messages=target_dialogue)
+            self.capture_result(result, messages=target_dialogue, session_id=target_session)
 
     def on_pre_compress(self, messages: list[dict[str, Any]]) -> str:
         with self.lock:
@@ -570,10 +632,16 @@ class CairnProvider(MemoryProvider):
         if self.pending_dialogue is not None:
             if not record.get('pending'):
                 return True
+            if record.get('session_id') not in (None, '', self.session_id):
+                return True
             if record.get('pending_digest') != dialogue_digest(self.pending_dialogue):
                 return True
             return False
-        return record.get('pending') is False and record.get('pending_digest') == dialogue_digest(candidate)
+        return (
+            record.get('pending') is False
+            and record.get('session_id') in (None, '', self.session_id)
+            and record.get('pending_digest') == dialogue_digest(candidate)
+        )
 
     def on_session_end(self, messages: list[dict[str, Any]]) -> None:
         with self.lock:
