@@ -19,10 +19,8 @@ from .engine import (
     PREFETCH_RERUN_TIMEOUT,
     config_path,
     engine_command,
-    extract_prompt_text,
     extract_turn_tool_observations,
     infer_hermes_home,
-    is_compaction_summary_message,
     is_memory_active,
     is_resume_prompt,
     neutralize_recall_fence_tags,
@@ -35,13 +33,15 @@ logger = logging.getLogger(__name__)
 PACKAGE_DIR = Path(__file__).resolve().parent
 _MAX_TURN_CONTEXTS = 64
 _MEDIA_PREFIX_RE = re.compile(r'^(?:\[\d+\s+(?:images?|audio clips?)\]\s*)+', re.IGNORECASE)
-_STEER_MARKER_LEAD = '[OUT-OF-BAND USER MESSAGE'
 
 
 class _TurnContext:
     """Per-turn pinned routing context captured when a turn begins."""
 
-    __slots__ = ('session_id', 'turn_number', 'prompt', 'cwd', 'binding', 'turn_capture', 'generation')
+    __slots__ = (
+        'session_id', 'turn_number', 'prompt', 'cwd',
+        'binding', 'turn_capture', 'generation', 'opted_out',
+    )
 
     def __init__(
         self,
@@ -53,6 +53,7 @@ class _TurnContext:
         binding: dict[str, Any] | None,
         turn_capture: bool,
         generation: int,
+        opted_out: bool = False,
     ) -> None:
         self.session_id = session_id
         self.turn_number = turn_number
@@ -61,10 +62,11 @@ class _TurnContext:
         self.binding = binding
         self.turn_capture = turn_capture
         self.generation = generation
+        self.opted_out = opted_out
 
     def routing_key(self) -> tuple[Any, ...]:
         binding_key = tuple(sorted(self.binding.items())) if isinstance(self.binding, dict) else None
-        return (self.cwd, binding_key, self.turn_capture)
+        return (self.cwd, binding_key, self.turn_capture, self.opted_out)
 
 
 class CairnProvider(MemoryProvider):
@@ -89,7 +91,6 @@ class CairnProvider(MemoryProvider):
         self._turn_generation = 0
         self._turn_contexts: list[_TurnContext] = []
         self._last_session_context: dict[str, _TurnContext] = {}
-        self._turn_count_offset: dict[str, int | None] = {}
         self._pending_turn_context: _TurnContext | None = None
         self._captured_digests: dict[str, str] = {}
         self._pre_adopted_sessions: set[str] = set()
@@ -143,57 +144,16 @@ class CairnProvider(MemoryProvider):
                 else:
                     self._last_session_context.pop(sid, None)
 
-    def _set_turn_offset(self, session_id: str, offset: int | None) -> None:
-        self._turn_count_offset.pop(session_id, None)
-        self._turn_count_offset[session_id] = offset
-        while len(self._turn_count_offset) > 32:
-            del self._turn_count_offset[next(iter(self._turn_count_offset))]
-
     @staticmethod
-    def _user_message_count(messages: list[dict[str, Any]] | None) -> int | None:
-        if not isinstance(messages, list):
-            return None
-        count = 0
-        for msg in messages:
-            if not isinstance(msg, dict) or msg.get('role') != 'user':
-                continue
-            if msg.get('display_kind') == 'steer':
-                continue
-            if extract_prompt_text(msg.get('content')).lstrip().startswith(_STEER_MARKER_LEAD):
-                continue
-            count += 1
-        return count
-
-    @staticmethod
-    def _last_user_prompt(messages: list[dict[str, Any]] | None) -> str:
-        if not isinstance(messages, list):
-            return ''
-        for msg in reversed(messages):
-            if not isinstance(msg, dict) or msg.get('role') != 'user':
-                continue
-            if is_compaction_summary_message(msg) or msg.get('display_kind') == 'steer':
-                continue
-            text = extract_prompt_text(msg.get('content'))
-            if text.strip() and not text.lstrip().startswith(_STEER_MARKER_LEAD):
-                return text
-        return ''
-
-    @staticmethod
-    def _prompt_matches(pinned_prompt: str, user_content: str, last_user: str) -> bool:
-        candidates: list[str] = []
-        if isinstance(user_content, str) and user_content:
-            candidates.append(user_content)
-            stripped_media = _MEDIA_PREFIX_RE.sub('', user_content)
-            if stripped_media and stripped_media not in candidates:
-                candidates.append(stripped_media)
-        if last_user and last_user not in candidates:
-            candidates.append(last_user)
-        if not candidates:
+    def _prompt_matches(pinned_prompt: str, user_content: str) -> bool:
+        a = (pinned_prompt or '').strip()
+        b_raw = (user_content or '').strip()
+        b = _MEDIA_PREFIX_RE.sub('', b_raw).strip()
+        if not a and not b:
+            return bool(b_raw) or (pinned_prompt == user_content)
+        if not a or not b:
             return False
-        if pinned_prompt in candidates:
-            return True
-        pinned_stripped = pinned_prompt.strip()
-        return bool(pinned_stripped) and any(c.strip() == pinned_stripped for c in candidates)
+        return a == b or a in b or b in a
 
     def _live_turn_context(self, session_id: str, prompt: str = '') -> _TurnContext:
         return _TurnContext(
@@ -204,125 +164,49 @@ class CairnProvider(MemoryProvider):
             binding=dict(self.binding) if isinstance(self.binding, dict) else None,
             turn_capture=bool(self.turn_capture),
             generation=self._turn_generation,
+            opted_out=not self.active(session_id),
         )
-
-    def _consume_turn_context(self, match_idx: int, session_id: str, *, prune_earlier: bool) -> None:
-        if prune_earlier:
-            self._turn_contexts = [
-                tc for idx, tc in enumerate(self._turn_contexts)
-                if idx > match_idx or (idx < match_idx and tc.session_id != session_id)
-            ]
-        else:
-            del self._turn_contexts[match_idx]
 
     def _resolve_turn_context(
         self,
         session_id: str,
         user_content: str,
-        messages: list[dict[str, Any]] | None,
         *,
         consume: bool = True,
         prefer_pending: bool = False,
     ) -> tuple[_TurnContext | None, bool]:
-        """Resolve the pinned context for this turn.
+        """Resolve a turn's pinned routing context.
 
-        Returns ``(context, ambiguous)``. When multiple candidates remain with
-        differing ``(cwd, binding, turn_capture)`` and neither turn position nor
-        prompt text identifies the turn, returns ``(None, True)`` so the caller
-        fails closed instead of saving into the wrong project.
+        - Foreground callbacks (``prefer_pending=True``): the pending failed
+          turn's context if present, else the session's newest recorded turn.
+        - Queued saves: outstanding turns for ``session_id`` whose prompt
+          generously matches ``user_content``, or all outstanding turns if none
+          match. One routing key among candidates -> select oldest match and
+          drop entries for ``session_id`` up through its generation; otherwise
+          fail closed (``ambiguous=True``). Opt-out is part of routing.
         """
-        candidates = [(idx, tc) for idx, tc in enumerate(self._turn_contexts) if tc.session_id == session_id]
-        if not candidates:
-            if (
-                prefer_pending
-                and self._pending_turn_context is not None
-                and self._pending_turn_context.session_id == session_id
-            ):
+        mine = [tc for tc in self._turn_contexts if tc.session_id == session_id]
+        if prefer_pending:
+            if self._pending_turn_context is not None and self._pending_turn_context.session_id == session_id:
                 return self._pending_turn_context, False
+            newest = mine[-1] if mine else self._last_session_context.get(session_id)
+            return (newest or self._live_turn_context(session_id)), False
+        if not mine:
             if session_id != self.session_id and session_id in self._last_session_context:
                 return self._last_session_context[session_id], False
             return self._live_turn_context(session_id, user_content if isinstance(user_content, str) else ''), False
-
-        user_count = self._user_message_count(messages)
-        offset = self._turn_count_offset.get(session_id, 0)
-        last_user = self._last_user_prompt(messages)
-        turn_matches: list[tuple[int, _TurnContext]] = []
-
-        # 1. Primary signal: turn_number matched against transcript user-turn position,
-        # with prompt text as a sanity check (handles merged/dropped interrupted turns
-        # without breaking rewritten/image/skill prompts, and fails closed when a later
-        # candidate with a different routing_key also matches the prompt).
-        if user_count is not None and offset is not None:
-            expected_turn = user_count + offset
-            turn_matches = [(idx, tc) for idx, tc in candidates if tc.turn_number == expected_turn]
-            if len(turn_matches) == 1:
-                idx, matched = turn_matches[0]
-                pos = next(k for k, (i, _) in enumerate(candidates) if i == idx)
-                merged_target = None
-                if last_user and last_user != matched.prompt:
-                    combined = matched.prompt
-                    for cand_idx, cand in candidates[pos + 1:]:
-                        if not cand.prompt:
-                            break
-                        combined = (combined + '\n\n' + cand.prompt) if combined else cand.prompt
-                        if last_user == combined or last_user.strip() == combined.strip():
-                            merged_target = (cand_idx, cand)
-                            break
-                if merged_target is not None:
-                    idx, matched = merged_target
-                elif self._prompt_matches(matched.prompt, user_content, last_user):
-                    later_conflict = [
-                        (i, c) for i, c in candidates[pos + 1:]
-                        if c.routing_key() != matched.routing_key()
-                        and self._prompt_matches(c.prompt, user_content, last_user)
-                    ]
-                    if later_conflict:
-                        return None, True
-                else:
-                    later_exact = [
-                        (i, c) for i, c in candidates[pos + 1:]
-                        if self._prompt_matches(c.prompt, user_content, last_user)
-                    ]
-                    if len(later_exact) == 1:
-                        idx, matched = later_exact[0]
-                    elif len(later_exact) > 1 and len({c.routing_key() for _, c in later_exact}) > 1:
-                        return None, True
-                if consume:
-                    self._consume_turn_context(idx, session_id, prune_earlier=True)
-                if matched.turn_number is not None:
-                    self._set_turn_offset(session_id, matched.turn_number - user_count)
-                return matched, False
-
-        # 2. Secondary signal: prompt text check when turn position is unavailable or non-unique.
-        pool = turn_matches if turn_matches else candidates
-        prompt_matches = [
-            (idx, tc) for idx, tc in pool
-            if self._prompt_matches(tc.prompt, user_content, last_user)
-        ]
-        if len(prompt_matches) == 1:
-            idx, matched = prompt_matches[0]
-            if consume:
-                self._consume_turn_context(idx, session_id, prune_earlier=True)
-            if user_count is not None and matched.turn_number is not None:
-                self._set_turn_offset(session_id, matched.turn_number - user_count)
-            return matched, False
-        if prompt_matches and len({tc.routing_key() for _, tc in prompt_matches}) == 1:
-            idx, matched = prompt_matches[0]
-            if consume:
-                self._consume_turn_context(idx, session_id, prune_earlier=False)
-            return matched, False
-
-        # 3. Rule 1: if all remaining candidates share identical routing context, any is safe.
-        if len({tc.routing_key() for _, tc in pool}) == 1:
-            idx, matched = pool[0]
-            if consume:
-                self._consume_turn_context(idx, session_id, prune_earlier=len(pool) == 1)
-            if len(pool) == 1 and user_count is not None and matched.turn_number is not None:
-                self._set_turn_offset(session_id, matched.turn_number - user_count)
-            return matched, False
-
-        # 4. Rule 2: candidates disagree on project/folder/turn_capture -> fail closed.
-        return None, True
+        matches = [tc for tc in mine if self._prompt_matches(tc.prompt, user_content)]
+        pool = matches or mine
+        if len({tc.routing_key() for tc in pool}) > 1:
+            return None, True
+        chosen = pool[0]
+        if consume:
+            done = chosen.generation
+            self._turn_contexts = [
+                tc for tc in self._turn_contexts
+                if tc.session_id != session_id or tc.generation > done
+            ]
+        return chosen, False
 
     def _record_ambiguous_turn(self, event: str) -> None:
         warning = (
@@ -338,6 +222,8 @@ class CairnProvider(MemoryProvider):
                 pass
 
     def _is_pinned_active(self, pinned: _TurnContext) -> bool:
+        if pinned.opted_out:
+            return False
         if not is_memory_active(pinned.cwd, pinned.binding, enabled=self.enabled and not self._closed):
             return False
         latest = self._recorded_cwds.get(pinned.session_id)
@@ -802,16 +688,12 @@ class CairnProvider(MemoryProvider):
             self._pending_recall_count = 0
             self._last_recall_status = None
             self._recall_deferred = False
+            self._pending_turn_context = None
             self.compaction_attempted = False
             if kwargs.get('cwd'):
                 self._cwd = str(kwargs['cwd'])
             self.load_context()
-            if not self.active():
-                self.discard_dialogue()
-                return
-            self._turn_prompt = prompt
-            self._turn_active = True
-            self.capture_pending = True
+            turn_active = self.active()
             pinned = _TurnContext(
                 session_id=my_session_id,
                 turn_number=turn_number,
@@ -820,8 +702,15 @@ class CairnProvider(MemoryProvider):
                 binding=dict(self.binding) if isinstance(self.binding, dict) else None,
                 turn_capture=bool(self.turn_capture),
                 generation=my_gen,
+                opted_out=not turn_active,
             )
             self._record_turn_context(pinned)
+            if not turn_active:
+                self.discard_dialogue()
+                return
+            self._turn_prompt = prompt
+            self._turn_active = True
+            self.capture_pending = True
             # In a /new race on shared records (CLI or gateway key), cairn-controls may have
             # already recorded an opted-out folder for the new session before on_session_switch
             # runs. Defer recall to prefetch(), which receives the real session_id.
@@ -889,12 +778,8 @@ class CairnProvider(MemoryProvider):
                 self.pending_dialogue = None
                 self._pending_turn_context = None
                 self.compaction_attempted = False
-                if not self.active(session_id):
-                    self.discard_dialogue()
-                    return ''
-                self.capture_pending = True
-                rerun_session = session_id
                 rerun_prompt = query if isinstance(query, str) and query else self._turn_prompt
+                turn_active = self.active(session_id)
                 rerun_pinned = _TurnContext(
                     session_id=session_id,
                     turn_number=self._last_turn_number,
@@ -903,8 +788,14 @@ class CairnProvider(MemoryProvider):
                     binding=dict(self.binding) if isinstance(self.binding, dict) else None,
                     turn_capture=bool(self.turn_capture),
                     generation=rerun_gen,
+                    opted_out=not turn_active,
                 )
                 self._record_turn_context(rerun_pinned)
+                if not turn_active:
+                    self.discard_dialogue()
+                    return ''
+                self.capture_pending = True
+                rerun_session = session_id
             else:
                 self.load_context()
                 effective_session = session_id or self.session_id
@@ -983,7 +874,7 @@ class CairnProvider(MemoryProvider):
             if not is_current and target_session not in self.session_ids:
                 return
             self.load_context()
-            pinned, ambiguous = self._resolve_turn_context(target_session, user_content, messages, consume=True)
+            pinned, ambiguous = self._resolve_turn_context(target_session, user_content, consume=True)
             if ambiguous or pinned is None:
                 self._record_ambiguous_turn('SessionEnd')
                 return
@@ -1031,9 +922,8 @@ class CairnProvider(MemoryProvider):
                 return ''
             self.load_context()
             pinned, ambiguous = self._resolve_turn_context(
-                self.session_id, '', messages, consume=False, prefer_pending=True
+                self.session_id, '', consume=False, prefer_pending=True
             )
-            self._set_turn_offset(self.session_id, None)
             if ambiguous or pinned is None:
                 self._record_ambiguous_turn('PreCompact')
                 return ''
@@ -1090,7 +980,7 @@ class CairnProvider(MemoryProvider):
             if not self.capture_pending:
                 return
             pinned, ambiguous = self._resolve_turn_context(
-                self.session_id, '', messages, consume=True, prefer_pending=True
+                self.session_id, '', consume=True, prefer_pending=True
             )
             if ambiguous or pinned is None:
                 self._record_ambiguous_turn('SessionEnd')
@@ -1157,10 +1047,8 @@ class CairnProvider(MemoryProvider):
             if kwargs.get('reason') == 'compression':
                 if not self.compaction_attempted:
                     self._started_sessions.discard(new_session_id)
-                self._set_turn_offset(new_session_id, None)
                 self.compaction_attempted = False
             elif rewound:
-                self._set_turn_offset(new_session_id, None)
                 self._pending_turn_context = None
                 self.compaction_attempted = False
             elif reset or new_session_id != previous_session_id:
@@ -1169,8 +1057,6 @@ class CairnProvider(MemoryProvider):
                 self._pending_turn_context = None
                 self.capture_pending = False
                 self.compaction_attempted = False
-                if reset:
-                    self._set_turn_offset(new_session_id, 0)
 
     def shutdown(self) -> None:
         with self.lock:

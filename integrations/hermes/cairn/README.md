@@ -115,9 +115,15 @@ the collection name, and the local selector executable.
 - **Data boundaries:** Never inspects `api_content` sidecars, excludes Hermes
   and Cairn injected recall parts on multimodal turns, never sends raw tool
   output to the engine or logs, excludes Hermes compaction summaries, and skips
-  non-primary contexts (`subagent`, `cron`, `flush`, `auxiliary`) as well as
-  profiles/directories with `CAIRN_LIFECYCLE_DISABLED=1`,
-  `CAIRN_LIFECYCLE_CHILD=1`, or `.cairn-no-memory`.
+  recall and capture on non-primary contexts (`subagent`, `cron`, `flush`,
+  `auxiliary`) as well as turns in profiles/directories with
+  `CAIRN_LIFECYCLE_DISABLED=1`, `CAIRN_LIFECYCLE_CHILD=1`, or
+  `.cairn-no-memory`. Note: `.cairn-no-memory` suppresses recall and capture
+  for turns taken in that directory, but if the **same session** later moves to
+  an allowed directory and saves, Cairn's bounded recent-history capture
+  includes recent messages from that session—which can include earlier turns
+  taken in the opted-out directory. Start a new session (`/new`) when leaving a
+  `.cairn-no-memory` folder if you want prior turns excluded from future saves.
 - **Live working directory limitation (privacy note):** Hermes only passes
   `cwd` to `MemoryProvider.initialize()` on some surfaces and never updates it
   mid-session. Without `cairn-controls` enabled, the memory provider cannot
