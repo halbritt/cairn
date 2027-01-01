@@ -1473,6 +1473,176 @@ class CairnSDKProviderTests(unittest.TestCase):
         self.assertEqual(end_i[0]['project_path'], str(proj_b.resolve()))
         self.assertEqual(end_i[0]['workstream'], 'beta')
 
+    def test_cases_l_l2_and_m_turn_position_identification(self):
+        proj_a = self.root / 'proj-a-lm'
+        proj_b = self.root / 'proj-b-lm'
+        proj_a.mkdir(mode=0o700)
+        proj_b.mkdir(mode=0o700)
+        m = lambda u, r: [{'role': 'user', 'content': u}, {'role': 'assistant', 'content': r}]
+
+        # Case L: turn 1 interrupted in project A -> /cairn context B -> SAME prompt resent in turn 2 -> saved to B.
+        p_l = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-l', cwd=str(proj_a))
+        key_l = CONTROLS_MOD.conversation_key('gateway', 'g-case-l')
+        CONTROLS_MOD.set_context(self.home, key_l, [str(proj_a), 'alpha'])
+        p_l.on_turn_start(1, 'fix the login bug')
+        p_l.prefetch('fix the login bug', session_id='s1')
+        CONTROLS_MOD.set_context(self.home, key_l, [str(proj_b), 'beta'])
+        p_l.on_turn_start(2, 'fix the login bug')
+        p_l.prefetch('fix the login bug', session_id='s1')
+        before_l = len(read_calls(self.log_path))
+        p_l.sync_turn(
+            'fix the login bug', 'done', session_id='s1',
+            messages=m('fix the login bug', 'partial') + m('fix the login bug', 'done'),
+        )
+        end_l = [c['payload'] for c in read_calls(self.log_path)[before_l:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_l), 1)
+        self.assertEqual(end_l[0]['project_path'], str(proj_b.resolve()))
+        self.assertEqual(end_l[0]['workstream'], 'beta')
+
+        # Case L2: turn 1 interrupted in folder A -> folder changes to B -> SAME prompt resent in turn 2 -> cwd B.
+        p_l2 = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-l2', cwd=str(proj_a))
+        key_l2 = CONTROLS_MOD.conversation_key('gateway', 'g-case-l2')
+        with CONTROLS_MOD.change_control(self.home, key_l2) as rec:
+            rec['session_cwds'] = {'s1': str(proj_a)}
+        p_l2.on_turn_start(1, 'yes')
+        with CONTROLS_MOD.change_control(self.home, key_l2) as rec:
+            rec['session_cwds'] = {'s1': str(proj_b)}
+        p_l2.on_turn_start(2, 'yes')
+        before_l2 = len(read_calls(self.log_path))
+        p_l2.sync_turn('yes', 'done', session_id='s1', messages=m('yes', 'partial') + m('yes', 'done'))
+        end_l2 = [c['payload'] for c in read_calls(self.log_path)[before_l2:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_l2), 1)
+        self.assertEqual(end_l2[0]['cwd'], str(proj_b))
+
+        # Case M (direction 1 — queued turn 1 with rewritten/image/skill text while turn 2 started in B):
+        # Turn 1 MUST save to A even though user_content != on_turn_start prompt!
+        p_m1 = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-m1', cwd=str(proj_a))
+        key_m1 = CONTROLS_MOD.conversation_key('gateway', 'g-case-m1')
+        CONTROLS_MOD.set_context(self.home, key_m1, [str(proj_a), 'alpha'])
+        p_m1.on_turn_start(1, 'one')
+        CONTROLS_MOD.set_context(self.home, key_m1, [str(proj_b), 'beta'])
+        p_m1.on_turn_start(2, 'two')
+        before_m1 = len(read_calls(self.log_path))
+        p_m1.sync_turn('one (rewritten)', 'ok', session_id='s1', messages=m('one (rewritten)', 'ok'))
+        end_m1 = [c['payload'] for c in read_calls(self.log_path)[before_m1:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_m1), 1)
+        self.assertEqual(end_m1[0]['project_path'], str(proj_a.resolve()))
+        self.assertEqual(end_m1[0]['workstream'], 'alpha')
+
+        # Case M (direction 2 — queued turn 1 with IDENTICAL prompt as turn 2 started in B):
+        # Turn 1 syncs with 1 user row -> A; turn 2 syncs with 2 user rows -> B.
+        p_m2 = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-m2', cwd=str(proj_a))
+        key_m2 = CONTROLS_MOD.conversation_key('gateway', 'g-case-m2')
+        CONTROLS_MOD.set_context(self.home, key_m2, [str(proj_a), 'alpha'])
+        p_m2.on_turn_start(1, 'same prompt')
+        CONTROLS_MOD.set_context(self.home, key_m2, [str(proj_b), 'beta'])
+        p_m2.on_turn_start(2, 'same prompt')
+        before_m2 = len(read_calls(self.log_path))
+        p_m2.sync_turn('same prompt', 'r1', session_id='s1', messages=m('same prompt', 'r1'))
+        p_m2.sync_turn('same prompt', 'r2', session_id='s1', messages=m('same prompt', 'r1') + m('same prompt', 'r2'))
+        end_m2 = [c['payload'] for c in read_calls(self.log_path)[before_m2:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_m2), 2)
+        self.assertEqual(end_m2[0]['project_path'], str(proj_a.resolve()))
+        self.assertEqual(end_m2[1]['project_path'], str(proj_b.resolve()))
+
+    def test_ambiguous_turn_fails_closed_while_ordinary_flows_never_trigger_ambiguity(self):
+        proj_a = self.root / 'proj-a-amb'
+        proj_b = self.root / 'proj-b-amb'
+        proj_a.mkdir(mode=0o700)
+        proj_b.mkdir(mode=0o700)
+        m = lambda u, r: [{'role': 'user', 'content': u}, {'role': 'assistant', 'content': r}]
+
+        # 1. Rule 2: genuine ambiguity (differing projects, messages=None so no turn position,
+        # and identical/unmatchable prompts) -> skip save, warn, record outcome='ambiguous_turn'.
+        warnings = []
+        p_amb = self._make_provider(
+            's1', platform='telegram', gateway_session_key='g-amb', cwd=str(proj_a),
+            warning_callback=warnings.append,
+        )
+        key_amb = CONTROLS_MOD.conversation_key('gateway', 'g-amb')
+        CONTROLS_MOD.set_context(self.home, key_amb, [str(proj_a), 'alpha'])
+        p_amb.on_turn_start(1, 'same')
+        CONTROLS_MOD.set_context(self.home, key_amb, [str(proj_b), 'beta'])
+        p_amb.on_turn_start(2, 'same')
+        before_amb = len(read_calls(self.log_path))
+        p_amb.sync_turn('same', 'reply', session_id='s1', messages=None)
+        self.assertEqual(len(read_calls(self.log_path)), before_amb)
+        self.assertTrue(any('could not determine' in w for w in warnings))
+        rec = CONTROLS_MOD.read_control(self.home, key_amb)
+        self.assertEqual(rec['last_capture']['outcome'], 'ambiguous_turn')
+        self.assertIn('ambiguous', CONTROLS_MOD.describe_status(rec))
+
+        # 2. Rule 3: ordinary use with unchanged project NEVER triggers ambiguity across
+        # normal turns, interrupts, identical prompts, image turns, resumed sessions, and compaction.
+        warnings_ok = []
+        p_ok = self._make_provider(
+            's-ord', platform='cli', cwd=str(proj_a), warning_callback=warnings_ok.append,
+        )
+        # Normal turn 1
+        p_ok.on_turn_start(1, 'first')
+        p_ok.sync_turn('first', 'r1', session_id='s-ord', messages=m('first', 'r1'))
+        # Interrupt turn 2, identical prompt in turn 3
+        p_ok.on_turn_start(2, 'repeat')
+        p_ok.on_turn_start(3, 'repeat')
+        hist = m('first', 'r1') + m('repeat', 'partial') + m('repeat', 'r3')
+        p_ok.sync_turn('repeat', 'r3', session_id='s-ord', messages=hist)
+        # Image turn 4 (sync_turn adds '[1 image] ' prefix)
+        p_ok.on_turn_start(4, 'inspect screenshot')
+        hist_img = hist + [
+            {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AA'}}, {'type': 'text', 'text': 'inspect screenshot'}]},
+            {'role': 'assistant', 'content': 'looks fine'},
+        ]
+        p_ok.sync_turn('[1 image] inspect screenshot', 'looks fine', session_id='s-ord', messages=hist_img)
+        # Compaction shortens history to [summary, recent_user], then turn 5 arrives (turn_number=5, user_count=2)
+        p_ok.on_pre_compress(hist_img)
+        p_ok.on_session_switch('s-ord', parent_session_id='s-ord', reset=False, reason='compression')
+        p_ok.on_turn_start(5, 'after compact')
+        post_comp_msgs = [
+            {'role': 'user', 'content': 'The conversation history before this point was compacted into the following summary:\nSummary.'},
+            {'role': 'assistant', 'content': 'Understood.'},
+            {'role': 'user', 'content': 'after compact'},
+            {'role': 'assistant', 'content': 'ok after compact'},
+        ]
+        p_ok.sync_turn('after compact', 'ok after compact', session_id='s-ord', messages=post_comp_msgs)
+        # Resumed session with 4 prior user turns -> turn 5
+        p_ok.on_session_switch('s-resumed', reset=False)
+        p_ok.on_turn_start(5, 'resumed prompt')
+        resumed_msgs = m('p1', 'a1') + m('p2', 'a2') + m('p3', 'a3') + m('p4', 'a4') + m('resumed prompt', 'a5')
+        p_ok.sync_turn('resumed prompt', 'a5', session_id='s-resumed', messages=resumed_msgs)
+
+        self.assertEqual(warnings_ok, [])
+        self.assertNotEqual(
+            CONTROLS_MOD.read_control(self.home, p_ok.control_key).get('last_capture', {}).get('outcome'),
+            'ambiguous_turn',
+        )
+
+    def test_on_session_end_repeat_save_uses_failed_turn_pinned_cwd_after_folder_change(self):
+        proj_a = self.root / 'proj-a-end'
+        proj_b = self.root / 'proj-b-end'
+        proj_a.mkdir(mode=0o700)
+        proj_b.mkdir(mode=0o700)
+        msgs = [{'role': 'user', 'content': 'work in A'}, {'role': 'assistant', 'content': 'done in A'}]
+
+        provider = self._make_provider('s-end', platform='cli', cwd=str(proj_a))
+        with CONTROLS_MOD.change_control(self.home, provider.control_key) as rec:
+            rec['session_cwds'] = {'s-end': str(proj_a)}
+        provider.on_turn_start(1, 'work in A')
+
+        # During the turn, chat moves to non-opted-out folder B; sync_turn fails.
+        with CONTROLS_MOD.change_control(self.home, provider.control_key) as rec:
+            rec['session_cwds'] = {'s-end': str(proj_b)}
+        self._set_responses(SessionEnd={'returncode': 1, 'stderr': 'transient fail'})
+        provider.sync_turn('work in A', 'done in A', session_id='s-end', messages=msgs)
+        self.assertTrue(provider.capture_pending)
+
+        # Session ends -> repeat save MUST use the failed turn's pinned folder A, not live folder B.
+        self._set_responses(SessionEnd={'returncode': 0, 'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}}})
+        before = len(read_calls(self.log_path))
+        provider.on_session_end(msgs)
+        end_calls = [c['payload'] for c in read_calls(self.log_path)[before:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_calls), 1)
+        self.assertEqual(end_calls[0]['cwd'], str(proj_a))
+
 
 def _native_compaction_parity_check() -> None:
     """Assert 100% parity between engine.is_compaction_summary_message and Hermes core."""
@@ -1746,14 +1916,115 @@ def _native_multimodal_filter_check() -> None:
     ], f'combined multimodal leak: {with_both!r}'
 
 
+def _native_turn_matching_check() -> None:
+    """Verify turn-position matching against Hermes's real MemoryManager & prompt transform functions."""
+    from agent.codex_responses_adapter import _summarize_user_message_for_log
+    from agent.memory_manager import MemoryManager
+    from agent.turn_context import _memory_query_text
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from session_rules.turns import (
+        _SINGLE_SKILL_INSTRUCTION,
+        _SINGLE_SKILL_MARKER,
+        _SKILL_INVOCATION_PREFIX,
+        extract_user_instruction_from_skill_message,
+    )
+
+    image_msg = [
+        {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAA'}},
+        {'type': 'text', 'text': 'Check this error'},
+    ]
+    timestamped_msg = '[2027-01-01 23:00] Check this error'
+    skill_msg = (
+        f'{_SKILL_INVOCATION_PREFIX}"demo" skill. {_SINGLE_SKILL_MARKER}\n\n'
+        '# Demo Skill\nDo X.\n\n'
+        f'{_SINGLE_SKILL_INSTRUCTION}Fix the login bug'
+    )
+
+    # Confirm Hermes's real functions actually diverge on image and skill turns.
+    assert _memory_query_text(image_msg) != _summarize_user_message_for_log(image_msg, sep='\n')
+    assert _memory_query_text(skill_msg) != extract_user_instruction_from_skill_message(
+        _summarize_user_message_for_log(skill_msg, sep='\n')
+    )
+
+    with tempfile.TemporaryDirectory(prefix='cairn-turn-match-') as tmp:
+        root = Path(tmp)
+        home = root / 'home'
+        proj_a = root / 'projA'
+        proj_b = root / 'projB'
+        home.mkdir(mode=0o700)
+        proj_a.mkdir(mode=0o700)
+        proj_b.mkdir(mode=0o700)
+        (proj_a / '.git').mkdir()
+        (proj_b / '.git').mkdir()
+
+        fake_bin, log_path, resp_path = make_fake_lifecycle(root, {
+            ev: {'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}}}
+            for ev in ENGINE_MOD.HERMES_MEMORY_EVENTS
+        })
+        (home / 'cairn-lifecycle.json').write_text(
+            json.dumps({'commands': {ev: [str(fake_bin), 'memory'] for ev in ENGINE_MOD.HERMES_MEMORY_EVENTS}}),
+            encoding='utf-8',
+        )
+        old_env = {k: os.environ.get(k) for k in ('HERMES_HOME', 'FAKE_CAIRN_LOG', 'FAKE_CAIRN_RESPONSES', 'TERMINAL_CWD',
+                                                   'CAIRN_LIFECYCLE_CHILD', 'CAIRN_LIFECYCLE_DISABLED')}
+        os.environ['HERMES_HOME'] = str(home)
+        os.environ['FAKE_CAIRN_LOG'] = str(log_path)
+        os.environ['FAKE_CAIRN_RESPONSES'] = str(resp_path)
+        os.environ['TERMINAL_CWD'] = str(proj_a)
+        os.environ.pop('CAIRN_LIFECYCLE_CHILD', None)
+        os.environ.pop('CAIRN_LIFECYCLE_DISABLED', None)
+        token = set_hermes_home_override(home)
+        try:
+            for idx, raw_msg in enumerate((image_msg, timestamped_msg, skill_msg), start=1):
+                sid = f'native-tm-{idx}'
+                gkey = f'g-tm-{idx}'
+                key = CONTROLS_MOD.conversation_key('gateway', gkey)
+                CONTROLS_MOD.set_context(home, key, [str(proj_a), 'alpha'])
+
+                provider = PROVIDER_MOD.CairnProvider()
+                mm = MemoryManager()
+                mm.add_provider(provider)
+                mm.initialize_all(sid, hermes_home=str(home), platform='telegram', gateway_session_key=gkey, cwd=str(proj_a))
+
+                # Turn 1 queued in projA with real Hermes query/sync transforms; turn 2 starts in projB before sync runs.
+                mm.on_turn_start(1, _memory_query_text(raw_msg))
+                gate = threading.Event()
+                mm._submit_background(gate.wait)
+                t1_msgs = [{'role': 'user', 'content': raw_msg}, {'role': 'assistant', 'content': 'ok1'}]
+                before = len(read_calls(log_path))
+                mm.sync_all(_summarize_user_message_for_log(raw_msg, sep='\n'), 'ok1', session_id=sid, messages=t1_msgs)
+                CONTROLS_MOD.set_context(home, key, [str(proj_b), 'beta'])
+                mm.on_turn_start(2, 'turn two in B')
+                gate.set()
+                mm.flush_pending(10)
+
+                end_calls = [c['payload'] for c in read_calls(log_path)[before:]
+                             if c['payload']['hook_event_name'] == 'SessionEnd']
+                assert len(end_calls) == 1, f'expected 1 SessionEnd for sample {idx}, got {end_calls!r}'
+                assert end_calls[0]['project_path'] == str(proj_a.resolve()), (
+                    f'sample {idx} saved to wrong project: {end_calls[0]!r}'
+                )
+                assert end_calls[0]['workstream'] == 'alpha'
+                provider.shutdown()
+        finally:
+            reset_hermes_home_override(token)
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 def run_native_checks() -> None:
     _native_compaction_parity_check()
     _native_multimodal_filter_check()
+    _native_turn_matching_check()
     results = [_native_isolation_check('in_process'), _native_isolation_check('host')]
     print(json.dumps({
         'hermes_sdk': SDK_MODE,
         'compaction_parity': 'ok',
         'multimodal_filter': 'ok',
+        'turn_matching': 'ok',
         'isolation': results,
     }, indent=2))
 

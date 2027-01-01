@@ -77,7 +77,8 @@ def describe_status(record):
         lines.append('Recall: no turn observed.')
     capture = record.get('last_capture')
     names = {'nothing_selected': 'nothing to save', 'courtesy': 'courtesy exchange; selection skipped',
-             'unchanged': 'unchanged; selection skipped', 'empty': 'no dialogue', 'saved': 'saved', 'failed': 'failed'}
+             'unchanged': 'unchanged; selection skipped', 'empty': 'no dialogue', 'saved': 'saved',
+             'failed': 'failed', 'ambiguous_turn': 'skipped (ambiguous project or directory)'}
     if capture:
         description = names.get(capture['outcome'], capture['outcome'])
         lines.append('Capture: ' + description + ' (' + str(round(capture.get('seconds', 0), 2)) + 's).')
