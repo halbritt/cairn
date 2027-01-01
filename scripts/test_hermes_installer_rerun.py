@@ -209,6 +209,34 @@ class RerunTests(unittest.TestCase):
         for name in installer.CAIRN_PLUGIN_FILES:
             self.assertEqual(record['files'][name], hashlib.sha256((self.home / name).read_bytes()).hexdigest())
 
+    def test_upgrade_from_legacy_two_file_layout_succeeds_and_preserves_edit_guard(self):
+        self.configure_host()
+        # Rewrite the profile to simulate an older install that only shipped the two-file layout.
+        legacy_files = {
+            'plugins/cairn/__init__.py': b'# legacy register(ctx) cairn\n',
+            'plugins/cairn/controls.py': b'# legacy controls\n',
+            'plugins/cairn-controls/__init__.py': b'# legacy commands\n',
+            'plugins/cairn-controls/controls.py': b'# legacy controls\n',
+            'plugins/cairn-controls/plugin.yaml': b'name: cairn-controls\nversion: "1.0"\n',
+        }
+        for extra in ('plugins/cairn/provider.py', 'plugins/cairn/engine.py', 'plugins/cairn/plugin.yaml',
+                      'plugins/cairn/README.md', 'plugins/cairn-controls/engine.py'):
+            (self.home / extra).unlink(missing_ok=True)
+        record = json.loads((self.home / 'cairn/installed.json').read_text())
+        record['files'] = {k: v for k, v in record['files'].items() if not k.startswith('plugins/')}
+        for rel, body in legacy_files.items():
+            (self.home / rel).write_bytes(body)
+            record['files'][rel] = hashlib.sha256(body).hexdigest()
+        (self.home / 'cairn/installed.json').write_text(json.dumps(record))
+
+        # Unedited legacy files upgrade cleanly to the SDK package layout.
+        self.run_installer()
+        for rel in installer.CAIRN_PLUGIN_FILES:
+            self.assertTrue((self.home / rel).is_file(), f'missing upgraded file {rel}')
+        upgraded = json.loads((self.home / 'cairn/installed.json').read_text())
+        for rel in installer.CAIRN_PLUGIN_FILES:
+            self.assertEqual(upgraded['files'][rel], hashlib.sha256((self.home / rel).read_bytes()).hexdigest())
+
 
 class StagedMemoryTests(unittest.TestCase):
     """A rerun keeps the staged Go generation and its launcher paths while

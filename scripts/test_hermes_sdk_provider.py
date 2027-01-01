@@ -1,0 +1,704 @@
+#!/usr/bin/env python3
+"""Offline unit suite and dual-isolation native check for Cairn's Hermes SDK memory provider.
+
+Offline mode (default / unittest):
+  Uses a fake cairn-lifecycle executable (no Postgres, credentials, or network).
+  Uses real hermes_sdk when importable and a minimal stub otherwise, printing which was used.
+
+Native check mode (`--native`):
+  Runs under Hermes's Python against disposable HERMES_HOME directories under /tmp:
+  1. Verifies parity between Cairn's stdlib is_compaction_summary_message and
+     Hermes core's session_rules.turns.is_compaction_summary_message.
+  2. Loads integrations/hermes/cairn through Hermes's real plugins.memory.load_memory_provider
+     under BOTH plugins.isolation: in_process and plugins.isolation: host, and executes
+     initialize -> on_turn_start -> prefetch -> recall_status -> sync_turn -> on_pre_compress -> shutdown
+     against the fake cairn-lifecycle engine.
+"""
+from __future__ import annotations
+
+from contextlib import nullcontext
+from dataclasses import dataclass
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+CAIRN_PKG_DIR = ROOT / 'integrations/hermes/cairn'
+HERMES_INTEGRATION_DIR = ROOT / 'integrations/hermes'
+
+_STUB_TRIVIAL_RE = re.compile(
+    r'^(yes|no|ok|okay|sure|thanks|thank you|y|n|yep|nope|yeah|nah|'
+    r'hi|hey|hello|yo|sup|'
+    r'continue|go ahead|do it|proceed|got it|cool|nice|great|done|next|lgtm|k)'
+    r'[\s!?.:;,"\'~\u2018\u2019\u201c\u201d\u2014\u2013\u2026()\[\]{}<>*&^%$#@!+=`\u00a0]*$',
+    re.IGNORECASE,
+)
+
+
+def _stub_is_trivial_prompt(text: str | None) -> bool:
+    stripped = (text or '').strip()
+    if not stripped or stripped.startswith('/'):
+        return True
+    return bool(_STUB_TRIVIAL_RE.match(stripped))
+
+
+@dataclass(frozen=True)
+class _StubRecallStatus:
+    provider_label: str
+    count: int
+    glyph: str = '🧠'
+
+
+@dataclass(frozen=True)
+class _StubAddContext:
+    text: str
+
+
+@dataclass(frozen=True)
+class _StubTurnInput:
+    user_message: object
+    conversation_history: list
+    is_first_turn: bool = True
+    session_id: str | None = None
+    task_id: str | None = None
+    turn_id: str | None = None
+    model: str | None = None
+    platform: str | None = 'cli'
+    parent_session_id: str | None = None
+
+
+def _ensure_sdk() -> tuple[str, dict[str, types.ModuleType]]:
+    """Return ('real (<ver>)', {}) if hermes_sdk is importable, else install a minimal stub."""
+    try:
+        import hermes_sdk
+        import hermes_sdk.hooks  # noqa: F401
+        import hermes_sdk.memory  # noqa: F401
+
+        ver = getattr(hermes_sdk, 'API_VERSION', 'unknown')
+        return f'real ({ver})', {}
+    except ImportError:
+        pass
+
+    sdk = types.ModuleType('hermes_sdk')
+    sdk_memory = types.ModuleType('hermes_sdk.memory')
+    sdk_hooks = types.ModuleType('hermes_sdk.hooks')
+
+    class _StubPlugin:
+        def __init__(self) -> None:
+            self.memory_factory = None
+            self.commands: dict[str, object] = {}
+            self.hooks: list[tuple[object, object]] = []
+
+        def memory(self, factory):
+            self.memory_factory = factory
+
+        def command(self, name: str, description: str = '', *, args_hint: str = ''):
+            def decorate(fn):
+                self.commands[name] = fn
+                return fn
+            return decorate
+
+        def on(self, event, *, hold_stream: bool = False):
+            def decorate(fn):
+                self.hooks.append((event, fn))
+                return fn
+            return decorate
+
+    sdk.Plugin = _StubPlugin
+    sdk.CommandContext = object
+    sdk.HookContext = object
+    sdk.turn = types.SimpleNamespace(before_start='pre_llm_call')
+    sdk_memory.MemoryProvider = object
+    sdk_memory.RecallStatus = _StubRecallStatus
+    sdk_memory.is_trivial_prompt = _stub_is_trivial_prompt
+    sdk_hooks.AddContext = _StubAddContext
+    sdk_hooks.TurnInput = _StubTurnInput
+    return 'stub', {
+        'hermes_sdk': sdk,
+        'hermes_sdk.memory': sdk_memory,
+        'hermes_sdk.hooks': sdk_hooks,
+    }
+
+
+SDK_MODE, _SDK_STUBS = _ensure_sdk()
+
+
+def _load_module(name: str, path: Path) -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def load_cairn_pkg(pkg_name: str = 'cairn_sdk_test_pkg'):
+    with (patch.dict(sys.modules, _SDK_STUBS) if _SDK_STUBS else nullcontext()):
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [str(CAIRN_PKG_DIR)]
+        pkg.__package__ = pkg_name
+        sys.modules[pkg_name] = pkg
+        controls = _load_module(f'{pkg_name}.controls', CAIRN_PKG_DIR / 'controls.py')
+        engine = _load_module(f'{pkg_name}.engine', CAIRN_PKG_DIR / 'engine.py')
+        provider = _load_module(f'{pkg_name}.provider', CAIRN_PKG_DIR / 'provider.py')
+        init_mod = _load_module(f'{pkg_name}.__init__', CAIRN_PKG_DIR / '__init__.py')
+        return init_mod, provider, engine, controls
+
+
+def load_controls_pkg(pkg_name: str = 'cairn_controls_test_pkg'):
+    with (patch.dict(sys.modules, _SDK_STUBS) if _SDK_STUBS else nullcontext()):
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [str(CAIRN_PKG_DIR)]
+        pkg.__package__ = pkg_name
+        sys.modules[pkg_name] = pkg
+        controls = _load_module(f'{pkg_name}.controls', CAIRN_PKG_DIR / 'controls.py')
+        engine = _load_module(f'{pkg_name}.engine', CAIRN_PKG_DIR / 'engine.py')
+        commands = _load_module(f'{pkg_name}.commands', HERMES_INTEGRATION_DIR / 'commands.py')
+        return commands, engine, controls
+
+
+INIT_MOD, PROVIDER_MOD, ENGINE_MOD, CONTROLS_MOD = load_cairn_pkg()
+COMMANDS_MOD, _, _ = load_controls_pkg()
+
+FAKE_ENGINE_SCRIPT = '''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+payload = json.loads(sys.stdin.read() or '{}')
+log_path = Path(os.environ['FAKE_CAIRN_LOG'])
+with log_path.open('a', encoding='utf-8') as out:
+    out.write(json.dumps({'argv': sys.argv[1:], 'payload': payload}) + '\\n')
+
+cfg_path = Path(os.environ['FAKE_CAIRN_RESPONSES'])
+cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.is_file() else {}
+event = payload.get('hook_event_name', '')
+entry = cfg.get(event, {})
+if isinstance(entry, list):
+    idx_file = Path(os.environ['FAKE_CAIRN_LOG']).with_suffix(f'.{event}.idx')
+    idx = int(idx_file.read_text()) if idx_file.is_file() else 0
+    idx_file.write_text(str(idx + 1))
+    entry = entry[min(idx, len(entry) - 1)] if entry else {}
+delay = entry.get('delay', 0)
+if delay:
+    time.sleep(delay)
+code = int(entry.get('returncode', 0))
+if entry.get('stderr'):
+    sys.stderr.write(entry['stderr'])
+if 'raw_stdout' in entry:
+    sys.stdout.write(entry['raw_stdout'])
+else:
+    sys.stdout.write(json.dumps(entry.get('response', {})) + '\\n')
+sys.exit(code)
+'''
+
+
+def make_fake_lifecycle(root: Path, responses: dict | None = None) -> tuple[Path, Path, Path]:
+    """Create a fake cairn-lifecycle executable, its call log path, and responses file."""
+    script = root / 'fake-cairn-lifecycle'
+    log_path = root / 'calls.jsonl'
+    resp_path = root / 'responses.json'
+    script.write_text(FAKE_ENGINE_SCRIPT, encoding='utf-8')
+    script.chmod(0o700)
+    resp_path.write_text(json.dumps(responses or {}), encoding='utf-8')
+    return script, log_path, resp_path
+
+
+def read_calls(log_path: Path) -> list[dict]:
+    if not log_path.is_file():
+        return []
+    return [json.loads(line) for line in log_path.read_text(encoding='utf-8').splitlines() if line.strip()]
+
+
+class CairnSDKProviderTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._env = patch.dict(os.environ, {}, clear=False)
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        os.environ.pop('CAIRN_LIFECYCLE_CHILD', None)
+        os.environ.pop('CAIRN_LIFECYCLE_DISABLED', None)
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / 'hermes-home'
+        self.home.mkdir(mode=0o700)
+        self.work = self.root / 'work'
+        self.work.mkdir(mode=0o700)
+        (self.work / '.git').mkdir()
+
+        self.responses = {
+            'SessionStart': {'response': {}},
+            'UserPromptSubmit': {
+                'response': {
+                    'hookSpecificOutput': {'additionalContext': 'Cairn note: keep PostgreSQL operational store.'},
+                    'cairn_status': {
+                        'last_recall': {
+                            'outcome': 'recalled',
+                            'discovery': 'lexical',
+                            'records': [{'record_id': 'rec-1', 'version': 2}],
+                        },
+                        'workstream': 'hermes-sdk',
+                    },
+                }
+            },
+            'PostToolUse': {'response': {}},
+            'PostToolUseFailure': {'response': {}},
+            'PreCompact': {'response': {'cairn_status': {'last_capture': {'outcome': 'saved', 'records': ['rec-2']}}}},
+            'SessionEnd': {'response': {'cairn_status': {'last_capture': {'outcome': 'saved', 'records': ['rec-3']}}}},
+        }
+        self.fake_bin, self.log_path, self.resp_path = make_fake_lifecycle(self.root, self.responses)
+        os.environ['FAKE_CAIRN_LOG'] = str(self.log_path)
+        os.environ['FAKE_CAIRN_RESPONSES'] = str(self.resp_path)
+
+        commands = {ev: [str(self.fake_bin), 'memory', '--config', str(self.home / 'cairn/engine.json')]
+                    for ev in ENGINE_MOD.HERMES_MEMORY_EVENTS}
+        (self.home / 'cairn-lifecycle.json').write_text(
+            json.dumps({'commands': commands, 'engine_config': str(self.home / 'cairn/engine.json')}),
+            encoding='utf-8',
+        )
+
+    def _make_provider(self, session_id: str = 'sess-1', **kwargs):
+        provider = INIT_MOD.plugin.memory_factory()
+        opts = dict(hermes_home=str(self.home), platform='cli', cwd=str(self.work))
+        opts.update(kwargs)
+        provider.initialize(session_id, **opts)
+        self.addCleanup(provider.shutdown)
+        return provider
+
+    def test_sdk_plugin_declaration_and_fresh_instances(self):
+        self.assertFalse(hasattr(INIT_MOD, 'register'))
+        self.assertIsNotNone(INIT_MOD.plugin.memory_factory)
+        a = INIT_MOD.plugin.memory_factory()
+        b = INIT_MOD.plugin.memory_factory()
+        self.assertIsNot(a, b)
+        self.assertEqual(a.name, 'cairn')
+        self.assertEqual(a.get_tool_schemas(), [])
+        self.assertNotIn('on_memory_write', PROVIDER_MOD.CairnProvider.__dict__)
+
+    def test_is_available_resolution_order(self):
+        # 1. Explicit HERMES_HOME
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.home)}):
+            p = PROVIDER_MOD.CairnProvider()
+            self.assertTrue(p.is_available())
+        # 2. Missing config in empty HERMES_HOME -> unavailable
+        empty = self.root / 'empty-home'
+        empty.mkdir()
+        with patch.dict(os.environ, {'HERMES_HOME': str(empty)}):
+            p = PROVIDER_MOD.CairnProvider()
+            self.assertFalse(p.is_available())
+            self.assertIn('hermes memory setup cairn', p.unavailable_reason())
+        # 3. Derived from <home>/plugins/cairn
+        fake_pkg = self.home / 'plugins/cairn'
+        fake_pkg.mkdir(parents=True)
+        self.assertEqual(ENGINE_MOD.infer_hermes_home(fake_pkg), self.home.resolve())
+        # 4. installation.json beside package takes precedence over cairn-lifecycle.json
+        (fake_pkg / 'installation.json').write_text('{}', encoding='utf-8')
+        self.assertEqual(ENGINE_MOD.config_path(empty, fake_pkg), fake_pkg / 'installation.json')
+
+    def test_full_turn_lifecycle_recall_tools_capture_and_pre_compress(self):
+        provider = self._make_provider('sess-main')
+        provider.on_turn_start(1, 'What database does Cairn use?')
+        recalled = provider.prefetch('What database does Cairn use?', session_id='sess-main')
+        self.assertEqual(recalled, 'Cairn note: keep PostgreSQL operational store.')
+        status = provider.recall_status()
+        self.assertIsNotNone(status)
+        self.assertEqual((status.provider_label, status.count), ('Cairn', 1))
+        # One-shot per turn: second prefetch returns empty and clears status.
+        self.assertEqual(provider.prefetch('What database does Cairn use?', session_id='sess-main'), '')
+        self.assertIsNone(provider.recall_status())
+
+        # Full history with an earlier turn's tool call (must be ignored) and this turn's tools.
+        messages = [
+            {'role': 'user', 'content': 'earlier turn'},
+            {'role': 'assistant', 'content': '', 'tool_calls': [
+                {'id': 'old-1', 'function': {'name': 'read_file', 'arguments': json.dumps({'path': '/old/ignored.py'})}},
+            ]},
+            {'role': 'tool', 'tool_call_id': 'old-1', 'content': 'OLD_SECRET_TOOL_OUTPUT'},
+            {'role': 'assistant', 'content': 'earlier reply'},
+            {'role': 'user', 'content': 'What database does Cairn use?', 'api_content': 'SIDECAR_SECRET'},
+            {'role': 'assistant', 'content': 'Reading files...', 'tool_calls': [
+                {'id': 'c1', 'function': {'name': 'read_file', 'arguments': json.dumps({'path': '/repo/store.go'})}},
+                {'id': 'c2', 'function': {'name': 'patch', 'arguments': json.dumps({'path': '/repo/hermes.go'})}},
+                {'id': 'c3', 'function': {'name': 'terminal', 'arguments': json.dumps({'command': 'false'})}},
+            ]},
+            {'role': 'tool', 'tool_call_id': 'c1', 'content': 'RAW_FILE_SECRET_BYTES'},
+            {'role': 'tool', 'tool_call_id': 'c2', 'content': '{"ok": true}'},
+            {'role': 'tool', 'tool_call_id': 'c3', 'content': json.dumps({'error': 'RAW_STDERR_SECRET', 'error_type': 'exit_nonzero'})},
+            {'role': 'assistant', 'content': 'Cairn uses PostgreSQL.'},
+        ]
+        provider.sync_turn('What database does Cairn use?', 'Cairn uses PostgreSQL.', session_id='sess-main', messages=messages)
+        provider.on_pre_compress(messages)
+        provider.on_session_end(messages)  # coalesced after successful PreCompact
+
+        calls = read_calls(self.log_path)
+        events = [c['payload']['hook_event_name'] for c in calls]
+        self.assertEqual(events, [
+            'SessionStart', 'UserPromptSubmit',
+            'PostToolUse', 'PostToolUse', 'PostToolUseFailure',
+            'SessionEnd', 'PreCompact', 'SessionStart',
+        ])
+        # Verify old turn tool was NOT emitted and NO raw tool output or sidecar leaked!
+        raw_log = self.log_path.read_text(encoding='utf-8')
+        for secret in ('OLD_SECRET_TOOL_OUTPUT', 'RAW_FILE_SECRET_BYTES', 'RAW_STDERR_SECRET', 'SIDECAR_SECRET', '/old/ignored.py'):
+            self.assertNotIn(secret, raw_log)
+        self.assertEqual(calls[2]['payload']['tool_input'], {'file_path': '/repo/store.go'})
+        self.assertEqual(calls[3]['payload']['tool_input'], {'file_path': '/repo/hermes.go'})
+        self.assertEqual(calls[4]['payload']['error'], 'exit_nonzero')
+        self.assertEqual(calls[7]['payload']['source'], 'compact')
+
+    def test_oversized_recall_above_12000_bytes_is_dropped(self):
+        self.responses['UserPromptSubmit'] = {
+            'response': {'hookSpecificOutput': {'additionalContext': 'x' * 12001}}
+        }
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+        provider = self._make_provider('sess-cap')
+        provider.on_turn_start(1, 'Tell me everything')
+        self.assertEqual(provider.prefetch('Tell me everything', session_id='sess-cap'), '')
+        self.assertIsNone(provider.recall_status())
+
+    def test_trivial_continue_skipped_in_provider_while_resume_recalled(self):
+        provider = self._make_provider('sess-resume')
+        provider.on_turn_start(1, 'continue')
+        calls = read_calls(self.log_path)
+        self.assertEqual([c['payload']['hook_event_name'] for c in calls], ['SessionStart'])
+        self.assertEqual(provider.prefetch('continue', session_id='sess-resume'), '')
+
+        provider.on_turn_start(2, 'resume!')
+        calls = read_calls(self.log_path)
+        self.assertEqual([c['payload']['hook_event_name'] for c in calls], ['SessionStart', 'UserPromptSubmit'])
+        self.assertEqual(calls[1]['payload']['source'], 'resume')
+        self.assertEqual(provider.prefetch('resume!', session_id='sess-resume'),
+                         'Cairn note: keep PostgreSQL operational store.')
+
+    def test_cwd_precedence(self):
+        p1 = self._make_provider('s1', cwd='/explicit/cwd')
+        self.assertEqual(p1.cwd(), '/explicit/cwd')
+        with patch.dict(os.environ, {'TERMINAL_CWD': '/terminal/cwd'}):
+            p2 = self._make_provider('s2', cwd='')
+            self.assertEqual(p2.cwd(), '/terminal/cwd')
+        os.environ.pop('TERMINAL_CWD', None)
+        p3 = self._make_provider('s3', cwd='')
+        self.assertEqual(p3.cwd(), os.getcwd())
+
+    def test_shutdown_waits_for_in_flight_capture(self):
+        self.responses['SessionEnd'] = {
+            'delay': 0.25,
+            'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}},
+        }
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+        provider = self._make_provider('sess-lock')
+        done = threading.Event()
+
+        def worker():
+            provider.sync_turn('u', 'a', session_id='sess-lock',
+                               messages=[{'role': 'user', 'content': 'u'}, {'role': 'assistant', 'content': 'a'}])
+            done.set()
+
+        t = threading.Thread(target=worker)
+        t.start()
+        time.sleep(0.05)
+        provider.shutdown()
+        self.assertTrue(done.is_set(), 'shutdown returned before in-flight capture released the lock')
+        t.join(timeout=2)
+
+    def test_session_switch_32_label_cap_and_reset(self):
+        provider = self._make_provider('s-0')
+        for i in range(1, 40):
+            provider.on_session_switch(f's-{i}')
+        self.assertEqual(len(provider.session_ids), 32)
+        self.assertEqual(provider.session_id, 's-39')
+        self.assertEqual(provider.session_ids[0], 's-8')
+        provider.last_dialogue = [{'role': 'user', 'text': 'old'}]
+        provider.capture_pending = True
+        provider.on_session_switch('s-reset', reset=True)
+        self.assertEqual(provider.last_dialogue, [])
+        self.assertFalse(provider.capture_pending)
+
+    def test_setup_config_schema_and_save_config_atomicity_and_guards(self):
+        provider = PROVIDER_MOD.CairnProvider()
+        schema = provider.get_config_schema()
+        keys = [f['key'] for f in schema]
+        self.assertEqual(keys, ['cairn', 'cairn_lifecycle', 'socket', 'token_file', 'repo', 'claude', 'model'])
+        self.assertTrue(all(not f.get('secret') for f in schema))
+
+        fresh_home = self.root / 'setup-home'
+        fresh_home.mkdir(mode=0o700)
+        token_file = self.root / 'profile.token'
+        token_file.write_text('not-read-by-setup\n', encoding='utf-8')
+        values = {
+            'cairn': '/usr/local/bin/cairn',
+            'cairn_lifecycle': '/usr/local/bin/cairn-lifecycle',
+            'socket': '/tmp/cairn.sock',
+            'token_file': str(token_file),
+            'repo': '/fluff',
+            'claude': '/usr/local/bin/claude',
+            'model': 'sonnet',
+        }
+        provider.save_config(values, str(fresh_home))
+        engine_path = fresh_home / 'cairn/engine.json'
+        lifecycle_path = fresh_home / 'cairn-lifecycle.json'
+        self.assertEqual(stat.S_IMODE(engine_path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(lifecycle_path.stat().st_mode), 0o600)
+        engine = json.loads(engine_path.read_text(encoding='utf-8'))
+        lifecycle = json.loads(lifecycle_path.read_text(encoding='utf-8'))
+        self.assertEqual(engine['token_file'], str(token_file))
+        self.assertEqual(engine['harness'], 'hermes')
+        self.assertEqual(lifecycle['engine_config'], str(engine_path))
+        self.assertTrue(ENGINE_MOD.installer_lifecycle_binding(fresh_home.resolve(), lifecycle))
+
+        # Rejects a raw token string instead of a path.
+        with self.assertRaisesRegex(ValueError, 'token_file'):
+            provider.save_config({**values, 'token_file': 'cairn_secret_bearer_token_12345'}, str(fresh_home))
+
+        # Refuses to overwrite a foreign cairn-lifecycle.json.
+        lifecycle_path.write_text(json.dumps({'commands': {'SessionEnd': ['/foreign/bin']}}), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'another tool'):
+            provider.save_config(values, str(fresh_home))
+
+        # Refuses when installation.json exists.
+        (fresh_home / 'plugins/cairn').mkdir(parents=True)
+        (fresh_home / 'plugins/cairn/installation.json').write_text('{"id":"inst-1"}', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'installation.json'):
+            provider.save_config(values, str(fresh_home))
+
+    def test_controls_retry_discard_and_bare_continue_resume_recall(self):
+        # Configure config.yaml selecting cairn
+        (self.home / 'config.yaml').write_text(json.dumps({'memory': {'provider': 'cairn'}}), encoding='utf-8')
+        provider = self._make_provider('sess-ctrl')
+        # Simulate a failed capture on turn 1.
+        self.responses['SessionEnd'] = {'returncode': 1, 'stderr': 'PRIVATE_ERR'}
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+        history = [
+            {'role': 'user', 'content': 'Keep PostgreSQL.'},
+            {'role': 'assistant', 'content': 'tool call', 'tool_calls': [{'id': '1'}]},
+            {'role': 'assistant', 'content': 'Understood.'},
+        ]
+        with self.assertLogs(PROVIDER_MOD.logger, level='WARNING'):
+            provider.sync_turn('Keep PostgreSQL.', 'Understood.', session_id='sess-ctrl', messages=history)
+        self.assertTrue(CONTROLS_MOD.read_control(self.home, provider.control_key)['pending'])
+
+        # Now let SessionEnd succeed and run /cairn retry through cairn-controls!
+        self.responses['SessionEnd'] = {
+            'returncode': 0,
+            'response': {'cairn_status': {'last_capture': {'outcome': 'saved', 'records': ['rec-retried']}}},
+        }
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+        cmd_ctx = types.SimpleNamespace(
+            services=types.SimpleNamespace(profile_home=self.home),
+            platform='cli',
+            session_id='sess-ctrl',
+            session_key='',
+        )
+        # Digest mismatch refuses cleanly.
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=[{'role': 'user', 'content': 'different'}]):
+            out = COMMANDS_MOD.command(cmd_ctx, 'retry')
+            self.assertIn('no longer in active history', out)
+        # Exact history match retries via engine.py and clears pending.
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=history):
+            out = COMMANDS_MOD.command(cmd_ctx, 'retry')
+            self.assertIn('Pending: no.', out)
+            self.assertIn('rec-retried', out)
+        # Provider's subsequent on_session_end rereads control record and does NOT double-capture.
+        before_count = len(read_calls(self.log_path))
+        provider.on_session_end(history)
+        self.assertEqual(len(read_calls(self.log_path)), before_count)
+
+        # Bare "continue" triggers cairn-controls resume_recall; "resume" does NOT (no double recall).
+        hook_ctx = types.SimpleNamespace(
+            services=types.SimpleNamespace(profile_home=self.home),
+            session=types.SimpleNamespace(key='', cwd=str(self.work)),
+        )
+        cont_event = _StubTurnInput(user_message='continue.', conversation_history=[], session_id='sess-ctrl', platform='cli')
+        added = COMMANDS_MOD.resume_recall(hook_ctx, cont_event)
+        self.assertIsNotNone(added)
+        self.assertEqual(added.text, 'Cairn note: keep PostgreSQL operational store.')
+
+        resume_event = _StubTurnInput(user_message='resume', conversation_history=[], session_id='sess-ctrl', platform='cli')
+        self.assertIsNone(COMMANDS_MOD.resume_recall(hook_ctx, resume_event))
+
+        # /cairn discard clears pending directly.
+        with CONTROLS_MOD.change_control(self.home, provider.control_key) as rec:
+            rec['pending'] = True
+        self.assertIn('discarded', COMMANDS_MOD.command(cmd_ctx, 'discard'))
+        self.assertFalse(CONTROLS_MOD.read_control(self.home, provider.control_key)['pending'])
+
+
+def _native_compaction_parity_check() -> None:
+    """Assert 100% parity between engine.is_compaction_summary_message and Hermes core."""
+    from session_rules.turns import (
+        LEGACY_SUMMARY_PREFIX,
+        SUMMARY_PREFIX,
+        is_compaction_summary_message as core_check,
+    )
+    from session_rules.summary_markers import (
+        _MERGED_PRIOR_CONTEXT_HEADER,
+        _MERGED_SUMMARY_DELIMITER,
+        _SUMMARY_END_MARKER,
+    )
+
+    cases = [
+        {'role': 'user', 'content': 'normal user message'},
+        {'role': 'assistant', 'content': 'normal assistant reply'},
+        {'role': 'assistant', 'content': 'anything', '_compressed_summary': True},
+        {'role': 'user', 'content': f'{SUMMARY_PREFIX}\n## Historical Task Snapshot\nDone\n{_SUMMARY_END_MARKER}'},
+        {'role': 'user', 'content': f'{LEGACY_SUMMARY_PREFIX} earlier turns summarized'},
+        {'role': 'user', 'content': f'{_MERGED_PRIOR_CONTEXT_HEADER}\nold\n{_MERGED_SUMMARY_DELIMITER}\n{SUMMARY_PREFIX}\nbody'},
+        {'role': 'tool', 'content': f'{_MERGED_PRIOR_CONTEXT_HEADER}\nold\n{_MERGED_SUMMARY_DELIMITER}\n{SUMMARY_PREFIX}\nbody'},
+        {'role': 'tool', 'content': f'quoted {SUMMARY_PREFIX} inside tool output'},
+        {'role': 'user', 'content': '[CONTEXT COMPACTION — REFERENCE ONLY] user pasted this marker'},
+        {'role': 'assistant', 'content': '[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were condensed into a handoff.\n## Historical Task Snapshot\n- item'},
+        {'role': 'assistant', 'content': '[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were condensed into a handoff.\n## Historical Task Snapshot\n- item', 'tool_calls': [{'id': '1'}]},
+        {'role': 'user', 'content': [{'type': 'text', 'text': f'{SUMMARY_PREFIX}\npart summary'}]},
+        f'{LEGACY_SUMMARY_PREFIX} bare string',
+        'plain bare string',
+    ]
+    for idx, sample in enumerate(cases):
+        expected = core_check(sample)
+        actual = ENGINE_MOD.is_compaction_summary_message(sample)
+        if actual != expected:
+            raise AssertionError(f'compaction parity mismatch on case {idx}: expected={expected} actual={actual} sample={sample!r}')
+
+
+def _native_isolation_check(mode: str) -> dict:
+    """Load integrations/hermes/cairn through Hermes's real memory loader under *mode*."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from hermes_cli.plugins import shutdown_plugin_host_for_home
+    from plugins.memory import load_memory_provider
+
+    with tempfile.TemporaryDirectory(prefix=f'cairn-sdk-{mode}-') as tmp:
+        root = Path(tmp)
+        home = root / 'hermes-home'
+        work = root / 'work'
+        home.mkdir(mode=0o700)
+        work.mkdir(mode=0o700)
+        (work / '.git').mkdir()
+
+        dest = home / 'plugins/cairn'
+        shutil.copytree(CAIRN_PKG_DIR, dest, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        responses = {
+            'SessionStart': {'response': {}},
+            'UserPromptSubmit': {
+                'response': {
+                    'hookSpecificOutput': {'additionalContext': f'Cairn recalled ({mode}): keep PostgreSQL.'},
+                    'cairn_status': {
+                        'last_recall': {
+                            'outcome': 'recalled',
+                            'discovery': 'lexical',
+                            'records': [{'record_id': f'rec-{mode}', 'version': 1}],
+                        }
+                    },
+                }
+            },
+            'PostToolUse': {'response': {}},
+            'PostToolUseFailure': {'response': {}},
+            'PreCompact': {'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}}},
+            'SessionEnd': {'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}}},
+        }
+        fake_bin, log_path, resp_path = make_fake_lifecycle(root, responses)
+        (home / 'cairn-lifecycle.json').write_text(
+            json.dumps({
+                'commands': {ev: [str(fake_bin), 'memory', '--config', str(home / 'cairn/engine.json')]
+                             for ev in ENGINE_MOD.HERMES_MEMORY_EVENTS},
+                'engine_config': str(home / 'cairn/engine.json'),
+            }),
+            encoding='utf-8',
+        )
+        (home / 'config.yaml').write_text(
+            json.dumps({
+                'memory': {'provider': 'cairn'},
+                'plugins': {'isolation': mode},
+            }),
+            encoding='utf-8',
+        )
+
+        old_env = {k: os.environ.get(k) for k in ('HERMES_HOME', 'FAKE_CAIRN_LOG', 'FAKE_CAIRN_RESPONSES',
+                                                   'CAIRN_LIFECYCLE_CHILD', 'CAIRN_LIFECYCLE_DISABLED')}
+        os.environ['HERMES_HOME'] = str(home)
+        os.environ['FAKE_CAIRN_LOG'] = str(log_path)
+        os.environ['FAKE_CAIRN_RESPONSES'] = str(resp_path)
+        os.environ.pop('CAIRN_LIFECYCLE_CHILD', None)
+        os.environ.pop('CAIRN_LIFECYCLE_DISABLED', None)
+        token = set_hermes_home_override(home)
+        try:
+            provider = load_memory_provider('cairn', register_skills=False)
+            if provider is None:
+                raise AssertionError(f'load_memory_provider returned None in isolation={mode}')
+            if mode == 'host' and not hasattr(provider, '__hermes_plugin_host_ref__'):
+                raise AssertionError(f'expected plugin-host proxy in isolation=host, got {type(provider)!r}')
+            if mode == 'in_process' and hasattr(provider, '__hermes_plugin_host_ref__'):
+                raise AssertionError(f'unexpected plugin-host proxy in isolation=in_process: {type(provider)!r}')
+            assert provider.name == 'cairn', f'unexpected name: {provider.name!r}'
+            assert provider.is_available(), f'provider reported unavailable in isolation={mode}'
+            assert provider.get_tool_schemas() == [], 'provider must return no tool schemas'
+            assert len(provider.get_config_schema()) == 7, 'expected 7 setup fields'
+
+            session_id = f'native-{mode}-session'
+            provider.initialize(session_id, hermes_home=str(home), platform='cli', cwd=str(work))
+            provider.on_turn_start(1, 'What database does Cairn use?')
+            recalled = provider.prefetch('What database does Cairn use?', session_id=session_id)
+            assert recalled == f'Cairn recalled ({mode}): keep PostgreSQL.', f'unexpected recall: {recalled!r}'
+            status = provider.recall_status()
+            assert status is not None and status.provider_label == 'Cairn' and status.count == 1, f'bad status: {status!r}'
+
+            messages = [
+                {'role': 'user', 'content': 'What database does Cairn use?'},
+                {'role': 'assistant', 'content': '', 'tool_calls': [
+                    {'id': 't1', 'function': {'name': 'read_file', 'arguments': json.dumps({'path': '/repo/db.go'})}},
+                    {'id': 't2', 'function': {'name': 'terminal', 'arguments': json.dumps({'command': 'false'})}},
+                ]},
+                {'role': 'tool', 'tool_call_id': 't1', 'content': 'SECRET_READ_DATA'},
+                {'role': 'tool', 'tool_call_id': 't2', 'content': json.dumps({'error': 'SECRET_ERR', 'error_type': 'exit_1'})},
+                {'role': 'assistant', 'content': 'PostgreSQL.'},
+            ]
+            provider.sync_turn('What database does Cairn use?', 'PostgreSQL.', session_id=session_id, messages=messages)
+            provider.on_pre_compress(messages)
+            provider.shutdown()
+
+            calls = read_calls(log_path)
+            events = [c['payload']['hook_event_name'] for c in calls]
+            expected = ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure',
+                        'SessionEnd', 'PreCompact', 'SessionStart']
+            assert events == expected, f'isolation={mode} events mismatch: {events} != {expected}'
+            raw_log = log_path.read_text(encoding='utf-8')
+            assert 'SECRET_READ_DATA' not in raw_log and 'SECRET_ERR' not in raw_log
+            return {'mode': mode, 'proxy': hasattr(provider, '__hermes_plugin_host_ref__'), 'events': events}
+        finally:
+            try:
+                shutdown_plugin_host_for_home(home)
+            except Exception:
+                pass
+            reset_hermes_home_override(token)
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def run_native_checks() -> None:
+    _native_compaction_parity_check()
+    results = [_native_isolation_check('in_process'), _native_isolation_check('host')]
+    print(json.dumps({'hermes_sdk': SDK_MODE, 'compaction_parity': 'ok', 'isolation': results}, indent=2))
+
+
+if __name__ == '__main__':
+    print(f'hermes_sdk: {SDK_MODE}', file=sys.stderr)
+    if '--native' in sys.argv[1:]:
+        run_native_checks()
+    else:
+        unittest.main()
