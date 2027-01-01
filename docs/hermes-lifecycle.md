@@ -296,15 +296,17 @@ so a slow recall from an earlier turn cannot leak into a later turn. Non-gateway
 record so bindings, `session_cwds` and pending retries stay aligned with
 `cairn-controls`.
 
-Each turn pins the project binding, capture setting (`turn_capture`) and folder
-(`cwd`) it started with, and uses those pinned values for its save and for
-`/cairn retry`. Because `sync_turn` receives no turn identifier from Hermes,
-the provider matches each save to its pinned turn context by transcript
-user-turn position and prompt text (handling merged or dropped interrupted
-prompts). If concurrent changes leave candidates with differing project,
-directory or capture settings and the plugin cannot tell which turn is being
-saved, it fails closed: it skips the save, emits a warning, and `/cairn status`
-shows `skipped (ambiguous project or directory)`.
+Each turn pins the project binding, capture setting (`turn_capture`), folder
+(`cwd`) and opt-out state it started with, and uses those pinned values for its
+save and for `/cairn retry`. Because `sync_turn` receives no turn identifier
+from Hermes, a save is matched to the unsaved turns in that session whose prompt
+equals its text, contains it, or is contained in it—or to all unsaved turns if
+none match. If all matching turns share one project, folder, capture setting and
+opt-out state, it saves; otherwise it fails closed: it skips the save, emits a
+warning, and `/cairn status` shows `skipped (ambiguous project or directory)`.
+As a result, interrupting a prompt, switching project (or folder) and sending
+the same text again can skip that automatic save; use explicit memory tools if
+needed.
 
 Tool observations (`PostToolUse` for `read_file`, `write_file` and `patch` file
 paths, and `PostToolUseFailure` safe `error_type` tokens) are derived from the
@@ -399,10 +401,15 @@ git repository root or the bound project directory, and
 `CAIRN_LIFECYCLE_CHILD=1` disable automatic memory. An opted-out folder wins
 both when present at turn start and when entered during the turn (checked
 against both the turn's pinned folder and the newest recorded folder). Child,
-cron, flush and auxiliary runs are excluded. An observed opt-out also discards
-pending dialogue for the current session (without clearing a different
-session's pending retry in the control record) so re-enabling does not capture
-it later. Explicit tools remain available.
+cron, flush and auxiliary runs are excluded. A turn taken in an opted-out folder
+is never saved by its own save, and an observed opt-out discards pending
+dialogue for the current session (without clearing a different session's
+pending retry in the control record). However, if the same session later
+continues in an allowed folder, a subsequent save can include recent messages
+from that session's history; start a new session with `/new` when leaving an
+opted-out folder to avoid that (see
+[Data boundaries in the plugin README](../integrations/hermes/cairn/README.md#disclosure)).
+Explicit tools remain available.
 
 Recall and capture use Hermes's `MemoryProvider` contract across CLI and
 messaging gateway surfaces, under both `plugins.isolation: in_process` and
