@@ -81,9 +81,15 @@ the collection name, and the local selector executable.
   `/cairn context`, `/cairn retry`, `/cairn discard`, live per-session working
   directory tracking (for `.cairn-no-memory` opt-out and gateway chats),
   pre-compaction retry on messaging `/compress`, and resume recall for bare
-  `continue` prompts skipped by Hermes's trivial-prompt prefetch gate.
+  `continue` prompts skipped by Hermes's trivial-prompt prefetch gate. Note:
+  `cairn-controls` does not pass `hermes plugins validate --require-sdk`
+  because `/cairn retry` reads active session history through
+  `hermes_state.SessionDB` (deprecated and scheduled for removal in Hermes
+  v1.3.0).
 - `cairn-coordination` (`integrations/hermes/coordination.py`): optional
-  session presence and inbox wake delivery for messaging profiles.
+  session presence and inbox wake delivery for messaging profiles (remains on
+  private Hermes gateway, process-registry, and approval internals; does not
+  pass `--require-sdk`).
 
 ## Disclosure
 
@@ -101,6 +107,9 @@ the collection name, and the local selector executable.
 - **Credentials:** Never reads, accepts, logs, or stores raw tokens or secrets.
   Configuration stores only the filesystem path to an existing Cairn profile
   token file passed to `cairn-lifecycle`.
+- **Platform support:** Linux only. CLI conversation keys read
+  `/proc/<pid>/stat` and `/proc/sys/kernel/random/boot_id`, and conversation
+  control file locking uses `fcntl.flock`.
 - **Network:** Makes no direct network requests. Any network traffic is owned
   solely by the configured `cairn-lifecycle` / selector executables.
 - **Data boundaries:** Never inspects `api_content` sidecars, excludes Hermes

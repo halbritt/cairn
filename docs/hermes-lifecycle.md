@@ -46,7 +46,9 @@ Install into a Hermes profile using one of three routes:
    `installation.json` files. Enable `cairn-skill` and `cairn-controls` (plus
    `cairn-coordination` for messaging profiles), set `memory.provider: cairn` in
    `config.yaml`, and run `cairn plugin switch hermes` when replacing a legacy
-   installation.
+   installation. To replace an active pre-SDK `cairn plugin install` with the
+   SDK package, follow
+   [Upgrading from a pre-SDK installation](../integrations/hermes/cairn/README.md#upgrading-from-a-pre-sdk-installation).
 2. **Standalone Hermes memory setup:** copy or install `integrations/hermes/cairn`
    into `$HERMES_HOME/plugins/cairn` and run:
 
@@ -241,12 +243,14 @@ shared collection identity.
 
 `retry` reads at most 64 active messages from Hermes's session store (currently
 via `hermes_state.SessionDB`, deprecated and scheduled for removal in Hermes
-v1.3.0) and runs capture using the recorded pending `cwd` (skipping capture and
-marking it disabled if either the pending `cwd` or the current live `cwd` is
-opted out via `.cairn-no-memory`). The normalized snapshot must match the saved
-`pending_digest`; **`/cairn retry` refuses when the stored session text differs
-from what was pending capture (for example after secret redaction, compaction or
-history edits)**, directing the user to explicit memory tools instead.
+v1.3.0) and runs capture using the turn's pinned project binding, capture
+setting (`pending_binding`, `pending_turn_capture`) and recorded pending `cwd`
+(skipping capture and marking it disabled if either the pending `cwd` or the
+current live `cwd` is opted out via `.cairn-no-memory`). The normalized
+snapshot must match the saved `pending_digest`; **`/cairn retry` refuses when
+the stored session text differs from what was pending capture (for example
+after secret redaction, compaction or history edits)**, directing the user to
+explicit memory tools instead.
 
 **Pending-capture limit:** each conversation control record holds at most **one**
 pending failed save at a time. When a newer session in the same conversation
@@ -278,11 +282,29 @@ session switch races ahead and `prefetch` arrives with a new `session_id`, the
 provider adopts the new session, rekeys the conversation control record on
 non-gateway surfaces without a `gateway_session_key`, and reruns recall within a
 7-second deadline (fitting inside Hermes's 8-second external prefetch limit).
+On CLI and gateway-keyed chats (which share one conversation control record),
+`on_turn_start` defers recall to `prefetch()` when the newest recorded folder is
+opted out so a `/new` race cannot send an opted-out prompt as a recall query.
+On surfaces keyed by `session_id` without a gateway key (`tui`, `desktop`,
+`api_server`), control records are separate per session, so during a `/new`
+race `on_turn_start` cannot see a `.cairn-no-memory` folder recorded under the
+new session's record until `prefetch()` receives the new `session_id` (see
+[the plugin README](../integrations/hermes/cairn/README.md#disclosure)).
 Recall runs outside the provider lock, fenced by turn generation and session ID,
 so a slow recall from an earlier turn cannot leak into a later turn. Non-gateway
 `on_session_switch` calls without a `gateway_session_key` also rekey the control
 record so bindings, `session_cwds` and pending retries stay aligned with
 `cairn-controls`.
+
+Each turn pins the project binding, capture setting (`turn_capture`) and folder
+(`cwd`) it started with, and uses those pinned values for its save and for
+`/cairn retry`. Because `sync_turn` receives no turn identifier from Hermes,
+the provider matches each save to its pinned turn context by transcript
+user-turn position and prompt text (handling merged or dropped interrupted
+prompts). If concurrent changes leave candidates with differing project,
+directory or capture settings and the plugin cannot tell which turn is being
+saved, it fails closed: it skips the save, emits a warning, and `/cairn status`
+shows `skipped (ambiguous project or directory)`.
 
 Tool observations (`PostToolUse` for `read_file`, `write_file` and `patch` file
 paths, and `PostToolUseFailure` safe `error_type` tokens) are derived from the
@@ -324,7 +346,10 @@ again, so changed notes and context evicted by compaction remain eligible.
 Unrelated prompts receive no optional boilerplate.
 
 Completed-turn capture runs in Hermes's background `sync_turn` worker rather
-than blocking turn completion. Because background work is subject to Hermes's
+than blocking turn completion, though `CairnProvider` serializes state
+transitions under its internal lock so the next turn (`on_turn_start` /
+`prefetch`) can wait for a background save that is still running before
+proceeding. Because background work is subject to Hermes's
 shutdown drain, `on_session_end` captures an un-synced non-empty turn on
 one-shot CLI exits and deduplicates against digests already captured by
 `sync_turn` or `on_pre_compress`, as well as pending state already resolved by
@@ -371,11 +396,13 @@ lose work, and selection remains fallible.
 
 `CAIRN_LIFECYCLE_DISABLED=1`, `.cairn-no-memory` in the working directory, its
 git repository root or the bound project directory, and
-`CAIRN_LIFECYCLE_CHILD=1` disable automatic memory. Child, cron, flush
-and auxiliary runs are excluded. An observed opt-out also discards pending
-dialogue for the current session (without clearing a different session's
-pending retry in the control record) so re-enabling does not capture it later.
-Explicit tools remain available.
+`CAIRN_LIFECYCLE_CHILD=1` disable automatic memory. An opted-out folder wins
+both when present at turn start and when entered during the turn (checked
+against both the turn's pinned folder and the newest recorded folder). Child,
+cron, flush and auxiliary runs are excluded. An observed opt-out also discards
+pending dialogue for the current session (without clearing a different
+session's pending retry in the control record) so re-enabling does not capture
+it later. Explicit tools remain available.
 
 Recall and capture use Hermes's `MemoryProvider` contract across CLI and
 messaging gateway surfaces, under both `plugins.isolation: in_process` and
