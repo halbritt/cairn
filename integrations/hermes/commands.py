@@ -1,90 +1,263 @@
-"""Profile-level Cairn controls, available before an agent is created."""
-from contextvars import ContextVar
+"""Profile-level Cairn controls and bare-continue resume recall."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from pathlib import Path
 import shlex
 import sqlite3
+import subprocess
+import time
+from typing import Any
 
-from hermes_constants import get_hermes_home
-from .controls import conversation_key, set_context, read_control, change_control, describe_status, dialogue_digest
+from hermes_sdk import CommandContext, HookContext, Plugin, turn
+from hermes_sdk.hooks import AddContext, TurnInput
+from hermes_sdk.memory import is_trivial_prompt
 
-_command_context = ContextVar('cairn_command_context', default=None)
+from .controls import (
+    change_control,
+    conversation_key,
+    describe_status,
+    dialogue_digest,
+    read_control,
+    set_context,
+)
+from .engine import (
+    CONTEXT_BYTES,
+    config_path,
+    engine_command,
+    extract_prompt_text,
+    is_memory_active,
+    is_resume_prompt,
+    run_engine,
+    selected_dialogue,
+)
+
+logger = logging.getLogger(__name__)
+plugin = Plugin()
 
 
-def observe_command(command='', surface='', session_key='', **kwargs):
-    if command == 'cairn':
-        _command_context.set((surface, session_key))
+def _cairn_provider_selected(home: Path) -> bool:
+    """True unless config.yaml explicitly selects another memory provider or none."""
+    cfg_file = home / 'config.yaml'
+    if not cfg_file.is_file():
+        return True
+    try:
+        text = cfg_file.read_text(encoding='utf-8')
+        try:
+            loaded = json.loads(text)
+        except ValueError:
+            import yaml
+
+            loaded = yaml.safe_load(text)
+        if not isinstance(loaded, dict):
+            return False
+        memory = loaded.get('memory')
+        if not isinstance(memory, dict):
+            return False
+        return memory.get('provider') == 'cairn'
+    except (OSError, ValueError, ImportError):
+        return False
 
 
-def command(arguments):
-    context = _command_context.get()
-    _command_context.set(None)
-    key = conversation_key('cli') if context is None else conversation_key(
-        'cli' if context[0] == 'cli' else 'gateway', context[1])
+def _load_lifecycle_config(home: Path) -> dict[str, Any] | None:
+    path = config_path(home, home / 'plugins/cairn')
+    if not path.is_file():
+        return None
+    loaded = json.loads(path.read_text(encoding='utf-8'))
+    return loaded if isinstance(loaded, dict) else None
+
+
+def _invoke_lifecycle(
+    home: Path,
+    key: str,
+    config: dict[str, Any],
+    event: str,
+    *,
+    session_id: str,
+    cwd: str,
+    binding: dict[str, Any] | None = None,
+    **fields: Any,
+) -> dict[str, Any] | None:
+    if config.get('id') and event not in config.get('commands', {}):
+        return None
+    started = time.monotonic()
+    try:
+        payload: dict[str, Any] = dict(hook_event_name=event, session_id=session_id, cwd=cwd)
+        payload.update(fields)
+        if binding:
+            payload.update(binding)
+        command, timeout = engine_command(config, event)
+        if config.get('id'):
+            payload['hook_event_name'] = command[-1]
+        process = run_engine(command, payload, timeout=timeout)
+        if process.returncode:
+            raise RuntimeError('memory operation failed; selected save or retrieval not confirmed')
+        result = json.loads(process.stdout)
+        if not isinstance(result, dict):
+            raise ValueError('invalid engine response')
+        field = 'last_recall' if event == 'UserPromptSubmit' else 'last_capture'
+        status = result.get('cairn_status', {})
+        updates: dict[str, Any] = {}
+        if event in ('UserPromptSubmit', 'PreCompact', 'SessionEnd') and isinstance(status, dict) and field in status:
+            updates[field] = dict(status[field], seconds=time.monotonic() - started)
+        if isinstance(status, dict) and status.get('workstream'):
+            updates['workstream'] = status['workstream']
+        if updates:
+            try:
+                with change_control(home, key) as record:
+                    record.update(updates)
+            except (OSError, ValueError):
+                logger.warning('Cairn status could not be stored; memory outcome is unavailable in /cairn status')
+        return result
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, RuntimeError):
+        logger.warning('Cairn %s failed or timed out; use explicit memory tools or retry the checkpoint.', event)
+        if event in ('UserPromptSubmit', 'PreCompact', 'SessionEnd'):
+            field = 'last_recall' if event == 'UserPromptSubmit' else 'last_capture'
+            try:
+                with change_control(home, key) as record:
+                    record[field] = dict(outcome='failed', seconds=time.monotonic() - started, at=time.time())
+            except (OSError, ValueError):
+                pass
+        return None
+
+
+def _read_session_history(home: Path, session_id: str) -> list[dict[str, Any]]:
+    """Read active session rows for exact dialogue_digest verification.
+
+    Private Hermes import (SDK gap): hermes_sdk.services.SessionReader.transcript()
+    returns SessionMessage without tool_calls or raw content blocks, so exact
+    dialogue_digest verification cannot exclude tool-calling assistant narration via SDK.
+    """
+    from hermes_state import SessionDB
+
+    db = SessionDB(db_path=home, read_only=True)
+    try:
+        return db.get_messages(session_id, limit=64, latest=True)
+    finally:
+        db.close()
+
+
+def retry(home: Path, key: str) -> str:
+    record = read_control(home, key)
+    if not record.get('pending'):
+        return describe_status(record)
+    session_id = record.get('session_id')
+    if not isinstance(session_id, str) or not session_id:
+        return 'Cairn retry unavailable: no session ID recorded for the pending capture.'
+    config = _load_lifecycle_config(home)
+    if config is None:
+        return 'Cairn retry unavailable: lifecycle configuration not found.'
+    history = _read_session_history(home, session_id)
+    snapshot = selected_dialogue(history, turn_capture=bool(record.get('turn_capture', False)))
+    if not snapshot or dialogue_digest(snapshot) != record.get('pending_digest'):
+        return 'Cairn retry unavailable: the exact pending turn is no longer in active history. Use explicit memory tools.'
+    cwd = record.get('cwd') or os.environ.get('TERMINAL_CWD') or os.getcwd()
+    binding = record.get('binding')
+    if not is_memory_active(cwd, binding):
+        with change_control(home, key) as updated:
+            updated.update(pending=False, last_capture=dict(outcome='disabled', at=time.time()))
+        return describe_status(read_control(home, key))
+    result = _invoke_lifecycle(
+        home,
+        key,
+        config,
+        'SessionEnd',
+        session_id=session_id,
+        cwd=cwd,
+        binding=binding,
+        messages=snapshot,
+    )
+    with change_control(home, key) as updated:
+        updated.update(
+            pending=result is None,
+            session_id=session_id,
+            cwd=cwd,
+            platform=record.get('platform', 'cli'),
+            pending_digest=dialogue_digest(snapshot),
+        )
+    return describe_status(read_control(home, key))
+
+
+@plugin.command(
+    'cairn',
+    description='Cairn context, status and capture retry',
+    args_hint='status | retry | discard | context [project-directory] [workstream]',
+)
+def command(ctx: CommandContext, arguments: str) -> str:
+    home = ctx.services.profile_home
+    surface = 'cli' if ctx.platform == 'cli' else 'gateway'
+    key = conversation_key(surface, ctx.session_key or ctx.session_id)
     try:
         parts = shlex.split(arguments)
         if parts and parts[0] == 'context':
-            return set_context(get_hermes_home(), key, parts[1:])
+            return set_context(home, key, parts[1:])
         if not parts or parts == ['status']:
-            return describe_status(read_control(get_hermes_home(), key))
+            return describe_status(read_control(home, key))
         if parts == ['retry']:
-            return retry(get_hermes_home(), key)
+            return retry(home, key)
         if parts == ['discard']:
-            with change_control(get_hermes_home(), key) as record:
+            with change_control(home, key) as record:
                 record.update(pending=False, last_capture=dict(outcome='discarded'))
-            from hermes_cli.lifecycle import invoke_hook
-            surface = 'cli' if key.startswith('cli/') else 'gateway'
-            try:
-                invoke_hook('pre_command', command='cairn', cairn_discard=True, surface=surface,
-                            session_key=record.get('session_id', '') if surface == 'cli' else key.removeprefix('gateway/'))
-            finally:
-                _command_context.set(None)
             return 'Pending Cairn retry discarded. Existing shared notes are unchanged.'
     except (OSError, ValueError, sqlite3.Error):
         return 'Cairn controls unavailable; inspect the local control record or use explicit memory tools.'
     return 'Use: /cairn status | retry | discard | context [<project-directory> [workstream] | clear]'
 
 
-def retry(home, key):
-    from hermes_cli.lifecycle import invoke_hook
-    record = read_control(home, key)
-    if not record.get('pending'):
-        return describe_status(record)
-    surface = 'cli' if key.startswith('cli/') else 'gateway'
-    session_key = record.get('session_id', '') if surface == 'cli' else key.removeprefix('gateway/')
+@plugin.on(turn.before_start)
+def resume_recall(ctx: HookContext, event: TurnInput) -> AddContext | None:
+    """Recall Cairn context for bare continue/resume prompts when Hermes skips prefetch."""
+    prompt = extract_prompt_text(event.user_message)
+    if not is_resume_prompt(prompt) or not is_trivial_prompt(prompt):
+        return None
+    platform = (event.platform or 'cli').strip() or 'cli'
+    if event.parent_session_id or platform in ('cron', 'subagent', 'flush', 'auxiliary'):
+        return None
+    home = ctx.services.profile_home
+    if not _cairn_provider_selected(home):
+        return None
     try:
-        results = invoke_hook('pre_command', command='cairn', cairn_retry=True,
-                              surface=surface, session_key=session_key)
-    finally:
-        _command_context.set(None)
-    if any(isinstance(result, dict) and result.get('cairn_retry') == 'attempted' for result in results):
-        return describe_status(read_control(home, key))
-    # Recover only the exact failed snapshot from Hermes's existing history.
-    # Active rows and LIMIT keep this bounded; no second transcript spool exists.
-    from hermes_state import SessionDB
-    from plugins.memory import load_memory_provider
-    db = SessionDB(read_only=True)
+        config = _load_lifecycle_config(home)
+    except (OSError, ValueError):
+        return None
+    if config is None:
+        return None
+    session_id = event.session_id or ''
+    gateway_key = ''
+    cwd = ''
     try:
-        history = db.get_messages(record['session_id'], limit=64, latest=True)
-    finally:
-        db.close()
-    provider = load_memory_provider('cairn', register_skills=False)
-    if provider is None:
-        return 'Cairn retry unavailable: memory provider could not be loaded.'
+        gateway_key = ctx.session.key or ''
+    except RuntimeError:
+        gateway_key = ''
     try:
-        provider.initialize(record['session_id'], hermes_home=home,
-                            platform=record['platform'], gateway_session_key=session_key if surface == 'gateway' else '')
-        snapshot = provider.selected_dialogue(history)
-        if not snapshot or dialogue_digest(snapshot) != record.get('pending_digest'):
-            return 'Cairn retry unavailable: the exact pending turn is no longer in active history. Use explicit memory tools.'
-        if not provider.active():
-            provider.discard_dialogue()
-        else:
-            provider.last_dialogue = snapshot
-            provider.capture_result(provider.invoke('SessionEnd', messages=snapshot, cwd=record['cwd']))
-        return describe_status(read_control(home, key))
-    finally:
-        provider.shutdown()
-
-
-def register(ctx):
-    ctx.register_command('cairn', command, description='Cairn context, status and capture retry', args_hint='status | retry | context [project-directory] [workstream]')
-    ctx.register_hook('pre_command', observe_command)
+        cwd = ctx.session.cwd or ''
+    except RuntimeError:
+        cwd = ''
+    cwd = cwd or os.environ.get('TERMINAL_CWD') or os.getcwd()
+    try:
+        key = conversation_key('cli' if platform == 'cli' else 'gateway', gateway_key or session_id)
+        record = read_control(home, key)
+    except (OSError, ValueError):
+        return None
+    binding = record.get('binding')
+    if not is_memory_active(cwd, binding):
+        return None
+    result = _invoke_lifecycle(
+        home,
+        key,
+        config,
+        'UserPromptSubmit',
+        session_id=session_id,
+        cwd=cwd,
+        binding=binding,
+        prompt=prompt,
+        source='resume',
+    )
+    if not result:
+        return None
+    context = result.get('hookSpecificOutput', {}).get('additionalContext', '')
+    if isinstance(context, str) and context and len(context.encode('utf-8')) <= CONTEXT_BYTES:
+        return AddContext(context)
+    return None

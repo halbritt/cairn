@@ -47,6 +47,7 @@ def change_control(home, key):
         with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, encoding='utf-8', delete=False) as out:
             temporary = Path(out.name)
             try:
+                os.chmod(temporary, 0o600)
                 json.dump(record, out, ensure_ascii=False)
                 out.write('\n')
                 out.close()
@@ -75,8 +76,8 @@ def describe_status(record):
     else:
         lines.append('Recall: no turn observed.')
     capture = record.get('last_capture')
-    names = {'nothing_selected':'nothing to save', 'courtesy':'courtesy exchange; selection skipped',
-             'unchanged':'unchanged; selection skipped', 'empty':'no dialogue', 'saved':'saved', 'failed':'failed'}
+    names = {'nothing_selected': 'nothing to save', 'courtesy': 'courtesy exchange; selection skipped',
+             'unchanged': 'unchanged; selection skipped', 'empty': 'no dialogue', 'saved': 'saved', 'failed': 'failed'}
     if capture:
         description = names.get(capture['outcome'], capture['outcome'])
         lines.append('Capture: ' + description + ' (' + str(round(capture.get('seconds', 0), 2)) + 's).')

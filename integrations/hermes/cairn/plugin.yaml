@@ -1,0 +1,9 @@
+name: cairn
+version: "1.0.0"
+description: Local-first PostgreSQL memory provider for Hermes Agent backed by Cairn lifecycle hooks.
+requires_hermes: ">=1.1.0"
+author: Cairn contributors
+license: MIT
+provides_tools: []
+provides_hooks: []
+provides_middleware: []
