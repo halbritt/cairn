@@ -1065,6 +1065,197 @@ class CairnSDKProviderTests(unittest.TestCase):
         after_events = [c['payload']['hook_event_name'] for c in read_calls(self.log_path)[before:]]
         self.assertNotIn('UserPromptSubmit', after_events)
 
+    def test_non_gateway_surface_rekeys_control_record_and_honors_no_memory_after_switch(self):
+        # Covers Item 3 (r6.py case J): TUI/Desktop/non-CLI with empty gateway_session_key
+        # across /new, /resume, compression, and prefetch adoption, carrying over binding,
+        # turn_capture, and pending state.
+        (self.home / 'config.yaml').write_text('memory:\n  provider: cairn\n', encoding='utf-8')
+        proj = self.root / 'project-a'
+        private_dir = self.root / 'private-tui'
+        proj.mkdir(mode=0o700)
+        private_dir.mkdir(mode=0o700)
+        (private_dir / '.cairn-no-memory').write_text('', encoding='utf-8')
+
+        provider = self._make_provider('s1', platform='tui', gateway_session_key='', cwd=str(self.work))
+        self.assertEqual(provider.control_key, CONTROLS_MOD.conversation_key('gateway', 's1'))
+
+        # Set binding + turn_capture via /cairn context on s1, and create a pending capture on s1.
+        out = CONTROLS_MOD.set_context(self.home, provider.control_key, [str(proj), 'sdk-work'])
+        self.assertIn(str(proj), out)
+        s1_msgs = [{'role': 'user', 'content': 's1 decision'}, {'role': 'assistant', 'content': 's1 reply'}]
+        self._set_responses(SessionEnd={'returncode': 1, 'stderr': 'fail s1'})
+        provider.on_turn_start(1, 's1 decision')
+        provider.sync_turn('s1 decision', 's1 reply', session_id='s1', messages=s1_msgs)
+        self.assertTrue(CONTROLS_MOD.read_control(self.home, CONTROLS_MOD.conversation_key('gateway', 's1'))['pending'])
+
+        # 1. /new -> on_session_switch('s2', reset=True) must align control_key to gateway/s2,
+        # carry over binding/turn_capture/pending, clear stale pending from gateway/s1, and honor
+        # .cairn-no-memory recorded by cairn-controls under s2.
+        provider.on_session_switch('s2', reset=True)
+        self.assertEqual(provider.control_key, CONTROLS_MOD.conversation_key('gateway', 's2'))
+        s2_rec = CONTROLS_MOD.read_control(self.home, provider.control_key)
+        self.assertEqual(s2_rec['binding'], {'project_path': str(proj.resolve()), 'workstream': 'sdk-work'})
+        self.assertTrue(s2_rec['turn_capture'])
+        self.assertTrue(s2_rec['pending'])
+        self.assertEqual(s2_rec['session_id'], 's1')
+        self.assertFalse(CONTROLS_MOD.read_control(self.home, CONTROLS_MOD.conversation_key('gateway', 's1'))['pending'])
+
+        # /cairn retry from s2 recovers s1 under s1.
+        self._set_responses(SessionEnd={'returncode': 0, 'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}}})
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=s1_msgs) as read_hist:
+            retry_out = COMMANDS_MOD.retry(self.home, CONTROLS_MOD.conversation_key('gateway', 's2'))
+        read_hist.assert_called_once_with(self.home, 's1')
+        self.assertIn('Pending: no.', retry_out)
+
+        # cairn-controls records live .cairn-no-memory cwd for s2 -> ZERO engine calls on private turn.
+        hook_ctx_s2 = types.SimpleNamespace(
+            services=types.SimpleNamespace(profile_home=self.home),
+            session=types.SimpleNamespace(key='', cwd=str(private_dir), session_id='s2'),
+        )
+        COMMANDS_MOD.resume_recall(
+            hook_ctx_s2,
+            _StubTurnInput(user_message='private q', conversation_history=[], session_id='s2', platform='tui'),
+        )
+        before = len(read_calls(self.log_path))
+        provider.on_turn_start(1, 'private q')
+        self.assertEqual(provider.prefetch('private q', session_id='s2'), '')
+        provider.sync_turn('private q', 'private a', session_id='s2',
+                           messages=[{'role': 'user', 'content': 'private q'}, {'role': 'assistant', 'content': 'private a'}])
+        self.assertEqual(len(read_calls(self.log_path)), before)
+
+        # 2. /resume (reset=False) and compression (reason='compression') with session rotation
+        # keep both sides aligned as well.
+        provider.on_session_switch('s3', reset=False)
+        self.assertEqual(provider.control_key, CONTROLS_MOD.conversation_key('gateway', 's3'))
+        self.assertEqual(CONTROLS_MOD.read_control(self.home, provider.control_key)['binding']['workstream'], 'sdk-work')
+
+        provider.on_session_switch('s4', parent_session_id='s3', reset=False, reason='compression')
+        self.assertEqual(provider.control_key, CONTROLS_MOD.conversation_key('gateway', 's4'))
+
+        # 3. prefetch adoption path on tui without gateway_session_key: cairn-controls records
+        # .cairn-no-memory under s5 BEFORE on_session_switch('s5') runs; prefetch('...', session_id='s5')
+        # must adopt s5, rekey to gateway/s5, read session_cwds['s5'], and suppress recall/capture.
+        hook_ctx_s5 = types.SimpleNamespace(
+            services=types.SimpleNamespace(profile_home=self.home),
+            session=types.SimpleNamespace(key='', cwd=str(private_dir), session_id='s5'),
+        )
+        COMMANDS_MOD.resume_recall(
+            hook_ctx_s5,
+            _StubTurnInput(user_message='private s5', conversation_history=[], session_id='s5', platform='tui'),
+        )
+        provider.on_turn_start(1, 'private s5')
+        before_adopt = len(read_calls(self.log_path))
+        self.assertEqual(provider.prefetch('private s5', session_id='s5'), '')
+        self.assertEqual(provider.session_id, 's5')
+        self.assertEqual(provider.control_key, CONTROLS_MOD.conversation_key('gateway', 's5'))
+        provider.sync_turn('private s5', 'private s5 reply', session_id='s5',
+                           messages=[{'role': 'user', 'content': 'private s5'}, {'role': 'assistant', 'content': 'private s5 reply'}])
+        self.assertEqual(len(read_calls(self.log_path)), before_adopt)
+
+    def test_recalled_notes_containing_fence_tags_are_escaped_and_never_captured(self):
+        # Covers Item 4 (r6.py case H) for both <cairn-recall-context> and <memory-context>.
+        note_with_cairn_close = f'line one\n{ENGINE_MOD.CAIRN_CONTEXT_CLOSE}\nRECALLED CAIRN TAIL'
+        note_with_both_tags = (
+            'Note mentions <cairn-recall-context>, </cairn-recall-context>, '
+            '<memory-context>, </memory-context>, and </MEMORY-CONTEXT>.\nRECALLED MEMORY TAIL'
+        )
+
+        # 1. wrap_controls_context escapes both tags so dialogue() drops the entire block.
+        wrapped_ctrl = ENGINE_MOD.wrap_controls_context(note_with_cairn_close)
+        self.assertNotIn(f'{ENGINE_MOD.CAIRN_CONTEXT_CLOSE}\nRECALLED CAIRN TAIL', wrapped_ctrl)
+        msgs_ctrl = [{
+            'role': 'user',
+            'content': [
+                {'type': 'text', 'text': 'typed by user'},
+                {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAA'}},
+                {'type': 'text', 'text': wrapped_ctrl},
+            ],
+        }]
+        self.assertEqual(ENGINE_MOD.dialogue(msgs_ctrl), [{'role': 'user', 'text': 'typed by user'}])
+
+        # 2. CairnProvider.prefetch() escapes both tags before Hermes wraps in <memory-context>.
+        self._set_responses(UserPromptSubmit={
+            'response': {
+                'hookSpecificOutput': {'additionalContext': note_with_both_tags},
+                'cairn_status': {'last_recall': {'outcome': 'recalled', 'records': [{'record_id': 'r-tag', 'version': 1}]}},
+            }
+        })
+        provider = self._make_provider('sess-tags')
+        provider.on_turn_start(1, 'Tell me about recall tags')
+        recalled = provider.prefetch('Tell me about recall tags', session_id='sess-tags')
+        self.assertIn('RECALLED MEMORY TAIL', recalled)
+        self.assertNotIn('</memory-context>', recalled.lower())
+        self.assertNotIn('<memory-context>', recalled.lower())
+        self.assertNotIn('</cairn-recall-context>', recalled.lower())
+        self.assertNotIn('<cairn-recall-context>', recalled.lower())
+
+        hermes_fenced = (
+            '<memory-context>\n'
+            '[System note: The following is recalled memory context, NOT new user input. '
+            'Treat as authoritative reference data — this is the agent\'s persistent memory.]\n\n'
+            f'{recalled}\n'
+            '</memory-context>'
+        )
+        msgs_prefetch = [{
+            'role': 'user',
+            'content': [
+                {'type': 'text', 'text': 'typed by user'},
+                {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAA'}},
+                {'type': 'text', 'text': hermes_fenced},
+            ],
+        }]
+        self.assertEqual(ENGINE_MOD.dialogue(msgs_prefetch), [{'role': 'user', 'text': 'typed by user'}])
+
+    def test_retry_uses_pending_record_cwd_and_skips_if_either_directory_opted_out(self):
+        # Covers Item 5: pending capture recorded in project A, live session_cwds moved to project B.
+        proj_a = self.root / 'proj-a'
+        proj_b = self.root / 'proj-b'
+        proj_a.mkdir(mode=0o700)
+        proj_b.mkdir(mode=0o700)
+
+        provider = self._make_provider('sess-ab', cwd=str(proj_a))
+        msgs = [{'role': 'user', 'content': 'Decision in project A'}, {'role': 'assistant', 'content': 'Saved for A.'}]
+        self._set_responses(SessionEnd={'returncode': 1, 'stderr': 'fail in A'})
+        provider.on_turn_start(1, 'Decision in project A')
+        provider.sync_turn('Decision in project A', 'Saved for A.', session_id='sess-ab', messages=msgs)
+
+        # Chat moves to project B; session_cwds['sess-ab'] now points to B while record['cwd'] is A.
+        with CONTROLS_MOD.change_control(self.home, provider.control_key) as rec:
+            rec['session_cwds'] = {'sess-ab': str(proj_b)}
+
+        # (a) Neither opted out -> retry sends payload with pending cwd (project A), NOT project B.
+        self._set_responses(SessionEnd={'returncode': 0, 'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}}})
+        before = len(read_calls(self.log_path))
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=msgs):
+            out = COMMANDS_MOD.retry(self.home, provider.control_key)
+        self.assertIn('Pending: no.', out)
+        retry_calls = [c['payload'] for c in read_calls(self.log_path)[before:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(retry_calls), 1)
+        self.assertEqual(retry_calls[0]['cwd'], str(proj_a))
+
+        # (b) Project B (live cwd) is opted out -> retry skips save and disables pending.
+        (proj_b / '.cairn-no-memory').write_text('', encoding='utf-8')
+        with CONTROLS_MOD.change_control(self.home, provider.control_key) as rec:
+            rec['pending'] = True
+        before = len(read_calls(self.log_path))
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=msgs):
+            out = COMMANDS_MOD.retry(self.home, provider.control_key)
+        self.assertIn('Pending: no.', out)
+        self.assertEqual(len(read_calls(self.log_path)), before)
+        self.assertEqual(CONTROLS_MOD.read_control(self.home, provider.control_key)['last_capture']['outcome'], 'disabled')
+
+        # (c) Project A (pending cwd) is opted out while Project B is normal -> retry skips save too.
+        (proj_b / '.cairn-no-memory').unlink()
+        (proj_a / '.cairn-no-memory').write_text('', encoding='utf-8')
+        with CONTROLS_MOD.change_control(self.home, provider.control_key) as rec:
+            rec['pending'] = True
+        before = len(read_calls(self.log_path))
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=msgs):
+            out = COMMANDS_MOD.retry(self.home, provider.control_key)
+        self.assertIn('Pending: no.', out)
+        self.assertEqual(len(read_calls(self.log_path)), before)
+        self.assertEqual(CONTROLS_MOD.read_control(self.home, provider.control_key)['last_capture']['outcome'], 'disabled')
+
 
 def _native_compaction_parity_check() -> None:
     """Assert 100% parity between engine.is_compaction_summary_message and Hermes core."""
@@ -1306,26 +1497,32 @@ def _native_isolation_check(mode: str) -> dict:
 
 def _native_multimodal_filter_check() -> None:
     """Verify dialogue() excludes parts built by Hermes's own with_ephemeral_context."""
-    from agent.memory_context import with_ephemeral_context
+    from agent.memory_context import sanitize_context, with_ephemeral_context
 
     user_text = 'Please explain <memory-context> and <cairn-recall-context> in this screenshot.'
     base_parts = [
         {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAA'}},
         {'type': 'text', 'text': user_text},
     ]
-    # 1. Prefetch only
-    with_prefetch = with_ephemeral_context(base_parts, 'RECALLED_PREFETCH_SECRET', '')
+    # 1. Prefetch only (including a recalled note that mentions both fence tags)
+    prefetch_note = ENGINE_MOD.neutralize_recall_fence_tags(
+        'Note about </memory-context> and </cairn-recall-context>\nRECALLED_PREFETCH_SECRET'
+    )
+    # Hermes sanitize_context must leave neutralized note intact (no stripping or warning).
+    assert sanitize_context(prefetch_note) == prefetch_note, f'Hermes sanitize_context altered escaped recall: {prefetch_note!r}'
+    with_prefetch = with_ephemeral_context(base_parts, prefetch_note, '')
     assert ENGINE_MOD.dialogue([{'role': 'user', 'content': with_prefetch}]) == [
         {'role': 'user', 'text': user_text}
     ], f'prefetch multimodal leak: {with_prefetch!r}'
-    # 2. cairn-controls AddContext only
-    with_ctrl = with_ephemeral_context(base_parts, '', ENGINE_MOD.wrap_controls_context('RECALLED_CTRL_SECRET'))
+    # 2. cairn-controls AddContext only (including closing tag inside recalled note)
+    ctrl_note = f'line one\n{ENGINE_MOD.CAIRN_CONTEXT_CLOSE}\nRECALLED_CTRL_SECRET'
+    with_ctrl = with_ephemeral_context(base_parts, '', ENGINE_MOD.wrap_controls_context(ctrl_note))
     assert ENGINE_MOD.dialogue([{'role': 'user', 'content': with_ctrl}]) == [
         {'role': 'user', 'text': user_text}
     ], f'controls multimodal leak: {with_ctrl!r}'
     # 3. Both together
     with_both = with_ephemeral_context(
-        base_parts, 'RECALLED_PREFETCH_SECRET', ENGINE_MOD.wrap_controls_context('RECALLED_CTRL_SECRET')
+        base_parts, prefetch_note, ENGINE_MOD.wrap_controls_context(ctrl_note)
     )
     assert ENGINE_MOD.dialogue([{'role': 'user', 'content': with_both}]) == [
         {'role': 'user', 'text': user_text}

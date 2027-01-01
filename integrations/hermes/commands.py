@@ -30,6 +30,7 @@ from .engine import (
     extract_prompt_text,
     is_memory_active,
     is_resume_prompt,
+    neutralize_recall_fence_tags,
     run_engine,
     selected_dialogue,
     wrap_controls_context,
@@ -224,12 +225,22 @@ def retry(home: Path, key: str, *, event_name: str = 'SessionEnd') -> str:
             '(for example, because a secret was redacted or history changed). Use explicit memory tools.'
         )
     raw_cwds = record.get('session_cwds')
-    session_cwd = raw_cwds.get(session_id) if isinstance(raw_cwds, dict) else None
-    cwd = (session_cwd if isinstance(session_cwd, str) and session_cwd else None) or record.get('cwd') or os.environ.get('TERMINAL_CWD') or os.getcwd()
+    live_cwd = raw_cwds.get(session_id) if isinstance(raw_cwds, dict) and isinstance(raw_cwds.get(session_id), str) and raw_cwds.get(session_id) else None
+    pending_cwd = record.get('cwd') if isinstance(record.get('cwd'), str) and record.get('cwd') else None
+    cwd = pending_cwd or live_cwd or os.environ.get('TERMINAL_CWD') or os.getcwd()
     binding = record.get('binding')
-    if not is_memory_active(cwd, binding):
+    if not is_memory_active(cwd, binding) or (live_cwd and not is_memory_active(live_cwd, binding)):
         with change_control(home, key) as updated:
-            updated.update(pending=False, last_capture=dict(outcome='disabled', at=time.time()))
+            existing_session = updated.get('session_id')
+            other_session_pending = (
+                bool(updated.get('pending'))
+                and isinstance(existing_session, str)
+                and bool(existing_session)
+                and existing_session != session_id
+            )
+            if not other_session_pending:
+                updated['pending'] = False
+            updated['last_capture'] = dict(outcome='disabled', at=time.time())
         return describe_status(read_control(home, key))
     result = _invoke_lifecycle(
         home,
@@ -326,8 +337,10 @@ def resume_recall(ctx: HookContext, event: TurnInput) -> AddContext | None:
     if not result:
         return None
     context = result.get('hookSpecificOutput', {}).get('additionalContext', '')
-    if isinstance(context, str) and context and len(context.encode('utf-8')) <= CONTEXT_BYTES:
-        return AddContext(wrap_controls_context(context))
+    if isinstance(context, str) and context:
+        escaped = neutralize_recall_fence_tags(context)
+        if len(escaped.encode('utf-8')) <= CONTEXT_BYTES:
+            return AddContext(wrap_controls_context(escaped))
     return None
 
 

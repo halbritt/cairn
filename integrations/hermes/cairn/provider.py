@@ -22,6 +22,7 @@ from .engine import (
     infer_hermes_home,
     is_memory_active,
     is_resume_prompt,
+    neutralize_recall_fence_tags,
     run_engine,
     save_setup_config,
     selected_dialogue,
@@ -192,6 +193,61 @@ class CairnProvider(MemoryProvider):
             {k: v for k, v in raw_cwds.items() if isinstance(k, str) and isinstance(v, str) and v}
             if isinstance(raw_cwds, dict) else {}
         )
+
+    def _rekey_control(self, new_session_id: str) -> None:
+        """Keep control_key aligned with cairn-controls after a session switch without a gateway key."""
+        if self.platform == 'cli' or self.gateway_session_key or not new_session_id:
+            return
+        new_key = conversation_key('gateway', new_session_id)
+        old_key = self.control_key
+        if new_key == old_key:
+            return
+        self.control_key = new_key
+        if self.home is None or not old_key:
+            return
+        try:
+            old_record = read_control(self.home, old_key)
+            if not old_record:
+                return
+            transferred_pending = False
+            with change_control(self.home, new_key) as new_record:
+                if 'binding' not in new_record and old_record.get('binding') is not None:
+                    new_record['binding'] = old_record['binding']
+                if 'turn_capture' not in new_record and old_record.get('turn_capture'):
+                    new_record['turn_capture'] = True
+                old_cwds = old_record.get('session_cwds')
+                if isinstance(old_cwds, dict) and old_cwds:
+                    raw_new_cwds = new_record.get('session_cwds')
+                    merged = {
+                        k: v for k, v in old_cwds.items()
+                        if isinstance(k, str) and isinstance(v, str) and v
+                    }
+                    if isinstance(raw_new_cwds, dict):
+                        for k, v in raw_new_cwds.items():
+                            if isinstance(k, str) and isinstance(v, str) and v:
+                                merged.pop(k, None)
+                                merged[k] = v
+                    while len(merged) > 32:
+                        del merged[next(iter(merged))]
+                    if merged:
+                        new_record['session_cwds'] = merged
+                if old_record.get('pending') and not new_record.get('pending'):
+                    new_record.update(
+                        pending=True,
+                        session_id=old_record.get('session_id'),
+                        cwd=old_record.get('cwd'),
+                        platform=old_record.get('platform', self.platform),
+                        pending_digest=old_record.get('pending_digest'),
+                    )
+                    if 'last_capture' not in new_record and old_record.get('last_capture') is not None:
+                        new_record['last_capture'] = old_record['last_capture']
+                    transferred_pending = True
+            if transferred_pending:
+                with change_control(self.home, old_key) as stale_record:
+                    if stale_record.get('pending') and stale_record.get('pending_digest') == old_record.get('pending_digest'):
+                        stale_record['pending'] = False
+        except (OSError, ValueError):
+            logger.warning('Cairn control state could not be carried over after session switch')
 
     def selected_dialogue(self, messages: list[dict[str, Any]]) -> list[dict[str, str]]:
         return selected_dialogue(messages, turn_capture=self.turn_capture)
@@ -421,9 +477,11 @@ class CairnProvider(MemoryProvider):
         if not isinstance(result, dict):
             return '', 0
         context = result.get('hookSpecificOutput', {}).get('additionalContext', '')
-        if isinstance(context, str) and context and len(context.encode('utf-8')) <= CONTEXT_BYTES:
-            records = result.get('cairn_status', {}).get('last_recall', {}).get('records')
-            return context, len(records) if isinstance(records, list) else 0
+        if isinstance(context, str) and context:
+            escaped = neutralize_recall_fence_tags(context)
+            if len(escaped.encode('utf-8')) <= CONTEXT_BYTES:
+                records = result.get('cairn_status', {}).get('last_recall', {}).get('records')
+                return escaped, len(records) if isinstance(records, list) else 0
         return '', 0
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
@@ -483,17 +541,16 @@ class CairnProvider(MemoryProvider):
         rerun_gen = 0
         with self.lock:
             self._last_recall_status = None
-            self.load_context()
-            effective_session = session_id or self.session_id
-            if self._closed or not self.active(effective_session):
+            if self._closed:
                 self.context = ''
                 self._pending_recall_count = 0
                 self._turn_active = False
                 return ''
             if session_id and session_id != self.session_id:
                 # Never return another session's cached recall. When on_turn_start ran
-                # before a queued /new on_session_switch, adopt the new session_id and
-                # rerun recall inside Hermes's 8 s prefetch limit.
+                # before a queued /new on_session_switch, adopt the new session_id,
+                # align control_key for non-gateway surfaces, and rerun recall inside
+                # Hermes's 8 s prefetch limit.
                 if not self._turn_active:
                     return ''
                 self._turn_generation += 1
@@ -502,15 +559,27 @@ class CairnProvider(MemoryProvider):
                 self.session_id = session_id
                 self._turn_session_id = session_id
                 self._pre_adopted_sessions.add(session_id)
+                self._rekey_control(session_id)
+                self.load_context()
                 self.context = ''
                 self._pending_recall_count = 0
                 self._turn_active = False
                 self.last_dialogue = []
                 self.pending_dialogue = None
-                self.capture_pending = True
                 self.compaction_attempted = False
+                if not self.active(session_id):
+                    self.discard_dialogue()
+                    return ''
+                self.capture_pending = True
                 rerun_prompt = query if isinstance(query, str) and query else self._turn_prompt
             else:
+                self.load_context()
+                effective_session = session_id or self.session_id
+                if not self.active(effective_session):
+                    self.context = ''
+                    self._pending_recall_count = 0
+                    self._turn_active = False
+                    return ''
                 context = self.context
                 count = self._pending_recall_count
                 self.context = ''
@@ -701,6 +770,8 @@ class CairnProvider(MemoryProvider):
             self._turn_prompt = ''
             previous_session_id = self.session_id
             self.session_id = new_session_id
+            self._rekey_control(new_session_id)
+            self.load_context()
             self.context = ''
             self._pending_recall_count = 0
             self._last_recall_status = None

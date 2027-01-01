@@ -155,11 +155,22 @@ _HERMES_MEMORY_CONTEXT_FENCE_RE = re.compile(
 _CAIRN_RECALL_CONTEXT_FENCE_RE = re.compile(
     re.escape(CAIRN_CONTEXT_OPEN) + r'\n[\s\S]*?\n' + re.escape(CAIRN_CONTEXT_CLOSE)
 )
+_RECALL_FENCE_TAG_RE = re.compile(
+    r'<(/?\s*(?:cairn-recall-context|memory-context)\s*)>',
+    re.IGNORECASE,
+)
+
+
+def neutralize_recall_fence_tags(text: str) -> str:
+    """Escape recall fence tags inside recalled notes so injected blocks never close early."""
+    if not text:
+        return ''
+    return _RECALL_FENCE_TAG_RE.sub(r'&lt;\1&gt;', text)
 
 
 def wrap_controls_context(text: str) -> str:
     """Wrap cairn-controls AddContext recall in an explicit marker that dialogue() excludes."""
-    return f'{CAIRN_CONTEXT_OPEN}\n{text}\n{CAIRN_CONTEXT_CLOSE}'
+    return f'{CAIRN_CONTEXT_OPEN}\n{neutralize_recall_fence_tags(text)}\n{CAIRN_CONTEXT_CLOSE}'
 
 
 def _strip_injected_multimodal_context(text: str) -> str:
