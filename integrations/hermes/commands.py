@@ -218,7 +218,12 @@ def retry(home: Path, key: str, *, event_name: str = 'SessionEnd') -> str:
     if config is None:
         return 'Cairn retry unavailable: lifecycle configuration not found.'
     history = _read_session_history(home, session_id)
-    snapshot = selected_dialogue(history, turn_capture=bool(record.get('turn_capture', False)))
+    turn_capture = (
+        bool(record['pending_turn_capture'])
+        if 'pending_turn_capture' in record
+        else bool(record.get('turn_capture', False))
+    )
+    snapshot = selected_dialogue(history, turn_capture=turn_capture)
     if not snapshot or dialogue_digest(snapshot) != record.get('pending_digest'):
         return (
             'Cairn retry unavailable: the stored session text differs from what was pending capture '
@@ -228,7 +233,7 @@ def retry(home: Path, key: str, *, event_name: str = 'SessionEnd') -> str:
     live_cwd = raw_cwds.get(session_id) if isinstance(raw_cwds, dict) and isinstance(raw_cwds.get(session_id), str) and raw_cwds.get(session_id) else None
     pending_cwd = record.get('cwd') if isinstance(record.get('cwd'), str) and record.get('cwd') else None
     cwd = pending_cwd or live_cwd or os.environ.get('TERMINAL_CWD') or os.getcwd()
-    binding = record.get('binding')
+    binding = record['pending_binding'] if 'pending_binding' in record else record.get('binding')
     if not is_memory_active(cwd, binding) or (live_cwd and not is_memory_active(live_cwd, binding)):
         with change_control(home, key) as updated:
             existing_session = updated.get('session_id')
@@ -240,6 +245,8 @@ def retry(home: Path, key: str, *, event_name: str = 'SessionEnd') -> str:
             )
             if not other_session_pending:
                 updated['pending'] = False
+                updated.pop('pending_binding', None)
+                updated.pop('pending_turn_capture', None)
             updated['last_capture'] = dict(outcome='disabled', at=time.time())
         return describe_status(read_control(home, key))
     result = _invoke_lifecycle(
@@ -268,6 +275,12 @@ def retry(home: Path, key: str, *, event_name: str = 'SessionEnd') -> str:
                 platform=record.get('platform', 'cli'),
                 pending_digest=dialogue_digest(snapshot),
             )
+            if result is None:
+                updated['pending_binding'] = binding
+                updated['pending_turn_capture'] = turn_capture
+            else:
+                updated.pop('pending_binding', None)
+                updated.pop('pending_turn_capture', None)
     return describe_status(read_control(home, key))
 
 

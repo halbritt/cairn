@@ -34,6 +34,35 @@ Alternatively, use the legacy Python installer script:
 python3 scripts/install-hermes-integration.py --hermes-home ~/.hermes --native-config NATIVE_CONFIG_PATH
 ```
 
+### Upgrading from a pre-SDK installation
+
+`cairn plugin upgrade` (run automatically by `install.sh`) updates the launcher
+generation only and by design never rewrites plugin package files; re-running
+`cairn plugin install hermes` on an active installation also leaves the old
+`$HERMES_HOME/plugins/cairn` files in place. To replace a pre-SDK Hermes plugin
+installation with the SDK-compliant package:
+
+```bash
+# Run once (or twice if install.sh / cairn plugin upgrade already created a
+# previous generation) until the output reports state: "off":
+cairn plugin undo hermes
+cairn plugin install hermes --profile PROFILE_NAME --collection COLLECTION_NAME
+cairn plugin switch hermes
+```
+
+Pass `--home HERMES_HOME_PATH` on each command when targeting a non-default
+Hermes profile directory.
+
+- **What happens to your settings:** User edits in `$HERMES_HOME/config.yaml`
+  (comments, model settings, `memory.provider: cairn`, and `plugins.enabled`
+  entries) and conversation control records under
+  `$HERMES_HOME/cairn/conversations/` are preserved. Turning the installation
+  `off` removes only Cairn's managed plugin directories (`plugins/cairn`,
+  `plugins/cairn-controls`, `plugins/cairn-coordination`, `plugins/cairn-skill`)
+  and restores any legacy `mcp_servers.cairn` entry the original install
+  migrated; `install` + `switch` then installs the new SDK package files and
+  reactivates the plugin cleanly.
+
 ### Option 2: Hermes memory setup
 
 Copy or install this directory under `$HERMES_HOME/plugins/cairn`, then run:
@@ -86,7 +115,19 @@ the collection name, and the local selector executable.
   detect a mid-session directory change into a `.cairn-no-memory` folder, and a
   gateway chat with no initial `cwd` may fall back to the process directory.
   Enable `cairn-controls` to keep live per-session working directory tracking
-  active across recall and capture.
+  active across recall and capture. On CLI and gateway-keyed chats (which share
+  one conversation record), `on_turn_start` defers recall to `prefetch` when
+  the most recently recorded folder is opted out so a `/new` race cannot send
+  an opted-out prompt as a recall query. On non-CLI surfaces without a gateway
+  key (`tui`, `desktop`, `api_server`), control records are keyed by
+  `session_id` rather than a shared key, so during a `/new` race
+  `on_turn_start` (which receives no `session_id` in `hermes_sdk`) cannot see
+  a `.cairn-no-memory` folder recorded under the new session's separate record
+  until `prefetch()` receives the new `session_id`.
+- **Background save serialization:** Turn saves (`sync_turn`) run on Hermes's
+  background worker thread, but `CairnProvider` serializes state transitions
+  under its internal lock, so the next turn (`on_turn_start` / `prefetch`) can
+  wait for a previous background save to finish before proceeding.
 - **Hermes SDK recall persistence (`api_content`):** Under `hermes_sdk`, recall
   returned from `MemoryProvider.prefetch()` (and resume recall returned from
   `cairn-controls`'s `turn.before_start` hook) is persisted by Hermes in the

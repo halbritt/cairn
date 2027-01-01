@@ -18,8 +18,10 @@ from .engine import (
     PREFETCH_RERUN_TIMEOUT,
     config_path,
     engine_command,
+    extract_prompt_text,
     extract_turn_tool_observations,
     infer_hermes_home,
+    is_compaction_summary_message,
     is_memory_active,
     is_resume_prompt,
     neutralize_recall_fence_tags,
@@ -30,6 +32,32 @@ from .engine import (
 
 logger = logging.getLogger(__name__)
 PACKAGE_DIR = Path(__file__).resolve().parent
+_MAX_TURN_CONTEXTS = 64
+
+
+class _TurnContext:
+    """Per-turn pinned routing context captured when a turn begins."""
+
+    __slots__ = ('session_id', 'turn_number', 'prompt', 'cwd', 'binding', 'turn_capture', 'generation')
+
+    def __init__(
+        self,
+        *,
+        session_id: str,
+        turn_number: int | None,
+        prompt: str,
+        cwd: str,
+        binding: dict[str, Any] | None,
+        turn_capture: bool,
+        generation: int,
+    ) -> None:
+        self.session_id = session_id
+        self.turn_number = turn_number
+        self.prompt = prompt
+        self.cwd = cwd
+        self.binding = binding
+        self.turn_capture = turn_capture
+        self.generation = generation
 
 
 class CairnProvider(MemoryProvider):
@@ -50,7 +78,10 @@ class CairnProvider(MemoryProvider):
         self._turn_session_id = ''
         self._turn_prompt = ''
         self._turn_active = False
+        self._recall_deferred = False
         self._turn_generation = 0
+        self._turn_contexts: list[_TurnContext] = []
+        self._last_session_context: dict[str, _TurnContext] = {}
         self._captured_digests: dict[str, str] = {}
         self._pre_adopted_sessions: set[str] = set()
         self.platform = 'cli'
@@ -82,6 +113,132 @@ class CairnProvider(MemoryProvider):
         while len(self._captured_digests) > 32:
             oldest = next(iter(self._captured_digests))
             del self._captured_digests[oldest]
+
+    def _record_turn_context(self, ctx: _TurnContext) -> None:
+        self._turn_contexts.append(ctx)
+        if len(self._turn_contexts) > _MAX_TURN_CONTEXTS:
+            del self._turn_contexts[:-_MAX_TURN_CONTEXTS]
+        self._last_session_context.pop(ctx.session_id, None)
+        self._last_session_context[ctx.session_id] = ctx
+        while len(self._last_session_context) > 32:
+            del self._last_session_context[next(iter(self._last_session_context))]
+
+    def _drop_turn_context_generation(self, generation: int) -> None:
+        dropped_sessions = {tc.session_id for tc in self._turn_contexts if tc.generation == generation}
+        self._turn_contexts = [tc for tc in self._turn_contexts if tc.generation != generation]
+        for sid in dropped_sessions:
+            if self._last_session_context.get(sid) and self._last_session_context[sid].generation == generation:
+                prev = next((tc for tc in reversed(self._turn_contexts) if tc.session_id == sid), None)
+                if prev is not None:
+                    self._last_session_context[sid] = prev
+                else:
+                    self._last_session_context.pop(sid, None)
+
+    @staticmethod
+    def _last_user_prompt(messages: list[dict[str, Any]] | None) -> str:
+        if not isinstance(messages, list):
+            return ''
+        for msg in reversed(messages):
+            if not isinstance(msg, dict) or msg.get('role') != 'user':
+                continue
+            if is_compaction_summary_message(msg) or msg.get('display_kind') == 'steer':
+                continue
+            text = extract_prompt_text(msg.get('content'))
+            if text.strip():
+                return text
+        return ''
+
+    def _live_turn_context(self, session_id: str, prompt: str = '') -> _TurnContext:
+        return _TurnContext(
+            session_id=session_id,
+            turn_number=None,
+            prompt=prompt,
+            cwd=self.cwd(session_id),
+            binding=dict(self.binding) if isinstance(self.binding, dict) else None,
+            turn_capture=bool(self.turn_capture),
+            generation=self._turn_generation,
+        )
+
+    def _match_turn_context(
+        self,
+        session_id: str,
+        user_content: str,
+        messages: list[dict[str, Any]] | None,
+        *,
+        consume: bool,
+    ) -> _TurnContext | None:
+        candidates: list[str] = []
+        if isinstance(user_content, str) and user_content:
+            candidates.append(user_content)
+        last_user = self._last_user_prompt(messages)
+        if last_user and last_user not in candidates:
+            candidates.append(last_user)
+
+        match_idx: int | None = None
+        if candidates:
+            # Prefer exact oldest match (FIFO among identical prompts while skipping interrupted turns).
+            for idx, tc in enumerate(self._turn_contexts):
+                if tc.session_id == session_id and tc.prompt in candidates:
+                    match_idx = idx
+                    break
+            if match_idx is None:
+                stripped_candidates = {c.strip() for c in candidates if c.strip()}
+                for idx, tc in enumerate(self._turn_contexts):
+                    if tc.session_id == session_id and tc.prompt.strip() in stripped_candidates:
+                        match_idx = idx
+                        break
+
+        if match_idx is None:
+            return None
+        matched = self._turn_contexts[match_idx]
+        if consume:
+            # Turns within one session sync in order on Hermes's worker; any earlier
+            # unmatched entry for this session was interrupted and will never sync.
+            self._turn_contexts = [
+                tc for idx, tc in enumerate(self._turn_contexts)
+                if idx > match_idx or (idx < match_idx and tc.session_id != session_id)
+            ]
+        return matched
+
+    def _resolve_turn_context(
+        self,
+        session_id: str,
+        user_content: str,
+        messages: list[dict[str, Any]] | None,
+        *,
+        consume: bool = True,
+    ) -> _TurnContext:
+        matched = self._match_turn_context(session_id, user_content, messages, consume=consume)
+        if matched is not None:
+            return matched
+        # If there are unsynced entries for this session (e.g. prompt text differed slightly),
+        # prefer the latest recorded entry for a non-current session, or live context if none exist.
+        session_entries = [(idx, tc) for idx, tc in enumerate(self._turn_contexts) if tc.session_id == session_id]
+        if session_entries:
+            idx, tc = session_entries[-1]
+            if consume:
+                del self._turn_contexts[idx]
+            return tc
+        if session_id != self.session_id and session_id in self._last_session_context:
+            return self._last_session_context[session_id]
+        return self._live_turn_context(session_id, user_content if isinstance(user_content, str) else '')
+
+    def _is_pinned_active(self, pinned: _TurnContext) -> bool:
+        if not is_memory_active(pinned.cwd, pinned.binding, enabled=self.enabled and not self._closed):
+            return False
+        latest = self._recorded_cwds.get(pinned.session_id)
+        if latest and not is_memory_active(latest, pinned.binding, enabled=self.enabled and not self._closed):
+            return False
+        return True
+
+    def _latest_recorded_cwd_opted_out(self) -> bool:
+        """True on shared conversation records (CLI or gateway key) when the newest recorded folder is opted out."""
+        if self.platform != 'cli' and not self.gateway_session_key:
+            return False
+        if not self._recorded_cwds:
+            return False
+        latest = next(reversed(self._recorded_cwds.values()))
+        return bool(latest) and not is_memory_active(latest, self.binding, enabled=self.enabled and not self._closed)
 
     @staticmethod
     def config_path(home: str | Path) -> Path:
@@ -239,6 +396,10 @@ class CairnProvider(MemoryProvider):
                         platform=old_record.get('platform', self.platform),
                         pending_digest=old_record.get('pending_digest'),
                     )
+                    if 'pending_binding' in old_record:
+                        new_record['pending_binding'] = old_record['pending_binding']
+                    if 'pending_turn_capture' in old_record:
+                        new_record['pending_turn_capture'] = old_record['pending_turn_capture']
                     if 'last_capture' not in new_record and old_record.get('last_capture') is not None:
                         new_record['last_capture'] = old_record['last_capture']
                     transferred_pending = True
@@ -267,19 +428,24 @@ class CairnProvider(MemoryProvider):
         messages: list[dict[str, str]] | None = None,
         *,
         session_id: str | None = None,
+        pinned: _TurnContext | None = None,
+        is_latest_turn: bool | None = None,
     ) -> None:
-        target_session = session_id if session_id is not None else self.session_id
+        target_session = session_id if session_id is not None else (pinned.session_id if pinned is not None else self.session_id)
         is_current = target_session == self.session_id
+        latest_turn = is_current if is_latest_turn is None else bool(is_latest_turn)
         attempted = self.last_dialogue if messages is None else messages
         failed = result is None
-        if is_current:
+        if latest_turn:
             self.capture_pending = failed
             self.pending_dialogue = list(attempted) if failed else None
             digest_source = self.pending_dialogue if self.pending_dialogue is not None else self.last_dialogue
         else:
             digest_source = attempted
         digest = dialogue_digest(digest_source)
-        target_cwd = self.cwd(target_session)
+        target_cwd = pinned.cwd if pinned is not None else self.cwd(target_session)
+        target_binding = pinned.binding if pinned is not None else (dict(self.binding) if isinstance(self.binding, dict) else None)
+        target_turn_capture = pinned.turn_capture if pinned is not None else bool(self.turn_capture)
         if self.home is None or not self.control_key:
             return
         try:
@@ -303,6 +469,8 @@ class CairnProvider(MemoryProvider):
                         cwd=target_cwd,
                         platform=self.platform,
                         pending_digest=digest,
+                        pending_binding=target_binding,
+                        pending_turn_capture=target_turn_capture,
                     )
                 else:
                     # Preserve an unconfirmed pending capture belonging to another session
@@ -317,6 +485,8 @@ class CairnProvider(MemoryProvider):
                             platform=self.platform,
                             pending_digest=digest,
                         )
+                        record.pop('pending_binding', None)
+                        record.pop('pending_turn_capture', None)
         except (OSError, ValueError):
             logger.warning('Cairn status could not be stored; memory outcome is unavailable in /cairn status')
 
@@ -366,18 +536,27 @@ class CairnProvider(MemoryProvider):
         *,
         session_id: str | None = None,
         timeout_cap: float | None = None,
+        pinned: _TurnContext | None = None,
         fields: dict[str, Any],
     ) -> tuple[list[str], dict[str, Any], int | float] | None:
         self.load_context()
-        target_session = session_id if session_id is not None else self.session_id
-        if not self.active(target_session):
-            return None
+        target_session = pinned.session_id if pinned is not None else (session_id if session_id is not None else self.session_id)
+        if pinned is not None:
+            if not self._is_pinned_active(pinned):
+                return None
+            target_cwd = pinned.cwd
+            target_binding = pinned.binding
+        else:
+            if not self.active(target_session):
+                return None
+            target_cwd = self.cwd(target_session)
+            target_binding = self.binding
         if isinstance(self.config, dict) and self.config.get('id') and event not in self.config.get('commands', {}):
             return None
-        payload: dict[str, Any] = dict(hook_event_name=event, session_id=target_session, cwd=self.cwd(target_session))
+        payload: dict[str, Any] = dict(hook_event_name=event, session_id=target_session, cwd=target_cwd)
         payload.update(fields)
-        if self.binding:
-            payload.update(self.binding)
+        if target_binding:
+            payload.update(target_binding)
         command, timeout = self.engine_command(event)
         if isinstance(self.config, dict) and self.config.get('id'):
             payload['hook_event_name'] = command[-1]
@@ -430,6 +609,7 @@ class CairnProvider(MemoryProvider):
         session_id: str | None = None,
         hold_lock: bool = True,
         timeout_cap: float | None = None,
+        pinned: _TurnContext | None = None,
         **fields: Any,
     ) -> dict[str, Any] | None:
         started = time.monotonic()
@@ -437,14 +617,14 @@ class CairnProvider(MemoryProvider):
             if hold_lock:
                 with self.lock:
                     prepared = self._prepare_engine_call(
-                        event, session_id=session_id, timeout_cap=timeout_cap, fields=fields
+                        event, session_id=session_id, timeout_cap=timeout_cap, pinned=pinned, fields=fields
                     )
                     if prepared is None:
                         return None
                     return self._execute_engine_call(event, *prepared, started)
             with self.lock:
                 prepared = self._prepare_engine_call(
-                    event, session_id=session_id, timeout_cap=timeout_cap, fields=fields
+                    event, session_id=session_id, timeout_cap=timeout_cap, pinned=pinned, fields=fields
                 )
             if prepared is None:
                 return None
@@ -488,10 +668,13 @@ class CairnProvider(MemoryProvider):
         with self.lock:
             if self._closed:
                 return
+            prompt = message if isinstance(message, str) else ''
             if (
                 turn_number is not None
                 and turn_number == self._last_turn_number
                 and self._turn_session_id == self.session_id
+                and prompt == self._turn_prompt
+                and self._turn_active
             ):
                 return
             self._turn_generation += 1
@@ -502,6 +685,7 @@ class CairnProvider(MemoryProvider):
             self.context = ''
             self._pending_recall_count = 0
             self._last_recall_status = None
+            self._recall_deferred = False
             self.compaction_attempted = False
             if kwargs.get('cwd'):
                 self._cwd = str(kwargs['cwd'])
@@ -509,13 +693,28 @@ class CairnProvider(MemoryProvider):
             if not self.active():
                 self.discard_dialogue()
                 return
-            prompt = message if isinstance(message, str) else ''
             self._turn_prompt = prompt
             self._turn_active = True
             self.capture_pending = True
+            pinned = _TurnContext(
+                session_id=my_session_id,
+                turn_number=turn_number,
+                prompt=prompt,
+                cwd=self.cwd(my_session_id),
+                binding=dict(self.binding) if isinstance(self.binding, dict) else None,
+                turn_capture=bool(self.turn_capture),
+                generation=my_gen,
+            )
+            self._record_turn_context(pinned)
+            # In a /new race on shared records (CLI or gateway key), cairn-controls may have
+            # already recorded an opted-out folder for the new session before on_session_switch
+            # runs. Defer recall to prefetch(), which receives the real session_id.
+            if self._latest_recorded_cwd_opted_out():
+                self._recall_deferred = True
+                return
             if my_session_id not in self._started_sessions:
                 if self._supports_session_start():
-                    self.invoke('SessionStart', session_id=my_session_id, source='startup', prompt='')
+                    self.invoke('SessionStart', session_id=my_session_id, pinned=pinned, source='startup', prompt='')
                 self._started_sessions.add(my_session_id)
             # Hermes skips prefetch() for trivial prompts (including bare "continue").
             # Skip UserPromptSubmit here so cairn-controls can handle bare "continue"
@@ -526,7 +725,7 @@ class CairnProvider(MemoryProvider):
 
         # Run recall outside self.lock so a late recall cannot block or leak into a newer turn.
         result = self.invoke('UserPromptSubmit', session_id=my_session_id, hold_lock=False,
-                             prompt=prompt, source=source)
+                             pinned=pinned, prompt=prompt, source=source)
         context, count = self._extract_recall(result)
         with self.lock:
             if self._closed or self._turn_generation != my_gen or self.session_id != my_session_id:
@@ -537,14 +736,17 @@ class CairnProvider(MemoryProvider):
 
     def prefetch(self, query: str, *, session_id: str = '') -> str:
         deadline = time.monotonic() + PREFETCH_RERUN_TIMEOUT
+        rerun_session = ''
         rerun_prompt = ''
         rerun_gen = 0
+        rerun_pinned: _TurnContext | None = None
         with self.lock:
             self._last_recall_status = None
             if self._closed:
                 self.context = ''
                 self._pending_recall_count = 0
                 self._turn_active = False
+                self._recall_deferred = False
                 return ''
             if session_id and session_id != self.session_id:
                 # Never return another session's cached recall. When on_turn_start ran
@@ -553,6 +755,8 @@ class CairnProvider(MemoryProvider):
                 # Hermes's 8 s prefetch limit.
                 if not self._turn_active:
                     return ''
+                racing_gen = self._turn_generation
+                self._drop_turn_context_generation(racing_gen)
                 self._turn_generation += 1
                 rerun_gen = self._turn_generation
                 self._remember_session_id(session_id)
@@ -564,6 +768,7 @@ class CairnProvider(MemoryProvider):
                 self.context = ''
                 self._pending_recall_count = 0
                 self._turn_active = False
+                self._recall_deferred = False
                 self.last_dialogue = []
                 self.pending_dialogue = None
                 self.compaction_attempted = False
@@ -571,7 +776,18 @@ class CairnProvider(MemoryProvider):
                     self.discard_dialogue()
                     return ''
                 self.capture_pending = True
+                rerun_session = session_id
                 rerun_prompt = query if isinstance(query, str) and query else self._turn_prompt
+                rerun_pinned = _TurnContext(
+                    session_id=session_id,
+                    turn_number=self._last_turn_number,
+                    prompt=rerun_prompt,
+                    cwd=self.cwd(session_id),
+                    binding=dict(self.binding) if isinstance(self.binding, dict) else None,
+                    turn_capture=bool(self.turn_capture),
+                    generation=rerun_gen,
+                )
+                self._record_turn_context(rerun_pinned)
             else:
                 self.load_context()
                 effective_session = session_id or self.session_id
@@ -579,37 +795,46 @@ class CairnProvider(MemoryProvider):
                     self.context = ''
                     self._pending_recall_count = 0
                     self._turn_active = False
+                    self._recall_deferred = False
                     return ''
-                context = self.context
-                count = self._pending_recall_count
-                self.context = ''
-                self._pending_recall_count = 0
-                self._turn_active = False
-                if not context or len(context.encode('utf-8')) > CONTEXT_BYTES:
-                    return ''
-                self._last_recall_status = RecallStatus(provider_label='Cairn', count=count)
-                return context
+                if self._recall_deferred:
+                    self._recall_deferred = False
+                    self._turn_active = False
+                    rerun_session = effective_session
+                    rerun_prompt = query if isinstance(query, str) and query else self._turn_prompt
+                    rerun_gen = self._turn_generation
+                    rerun_pinned = self._match_turn_context(effective_session, rerun_prompt, None, consume=False)
+                else:
+                    context = self.context
+                    count = self._pending_recall_count
+                    self.context = ''
+                    self._pending_recall_count = 0
+                    self._turn_active = False
+                    if not context or len(context.encode('utf-8')) > CONTEXT_BYTES:
+                        return ''
+                    self._last_recall_status = RecallStatus(provider_label='Cairn', count=count)
+                    return context
 
         if not rerun_prompt or is_trivial_prompt(rerun_prompt):
             return ''
         with self.lock:
-            needs_start = session_id not in self._started_sessions and self._supports_session_start()
+            needs_start = rerun_session not in self._started_sessions and self._supports_session_start()
         if needs_start:
             rem = deadline - time.monotonic()
             if rem >= 1.0:
-                self.invoke('SessionStart', session_id=session_id, hold_lock=False,
-                            timeout_cap=rem, source='startup', prompt='')
+                self.invoke('SessionStart', session_id=rerun_session, hold_lock=False,
+                            timeout_cap=rem, pinned=rerun_pinned, source='startup', prompt='')
                 with self.lock:
-                    self._started_sessions.add(session_id)
+                    self._started_sessions.add(rerun_session)
         rem = deadline - time.monotonic()
         if rem < 0.5:
             return ''
         source = 'resume' if is_resume_prompt(rerun_prompt) else ''
-        result = self.invoke('UserPromptSubmit', session_id=session_id, hold_lock=False,
-                             timeout_cap=rem, prompt=rerun_prompt, source=source)
+        result = self.invoke('UserPromptSubmit', session_id=rerun_session, hold_lock=False,
+                             timeout_cap=rem, pinned=rerun_pinned, prompt=rerun_prompt, source=source)
         context, count = self._extract_recall(result)
         with self.lock:
-            if self._closed or self._turn_generation != rerun_gen or self.session_id != session_id:
+            if self._closed or self._turn_generation != rerun_gen or self.session_id != rerun_session:
                 return ''
             if not context:
                 return ''
@@ -637,49 +862,60 @@ class CairnProvider(MemoryProvider):
             if not is_current and target_session not in self.session_ids:
                 return
             self.load_context()
-            if not self.active(target_session):
-                if is_current:
+            pinned = self._resolve_turn_context(target_session, user_content, messages, consume=True)
+            is_latest_turn = is_current and pinned.generation == self._turn_generation
+            if not self._is_pinned_active(pinned):
+                if is_latest_turn:
                     self.discard_dialogue()
                 return
             if isinstance(messages, list):
                 for event_name, fields in extract_turn_tool_observations(messages):
-                    self.invoke(event_name, session_id=target_session, **fields)
-                target_dialogue = self.selected_dialogue(messages)
+                    self.invoke(event_name, session_id=target_session, pinned=pinned, **fields)
+                target_dialogue = selected_dialogue(messages, turn_capture=pinned.turn_capture)
             else:
                 fallback = []
                 if isinstance(user_content, str) and user_content.strip():
                     fallback.append({'role': 'user', 'content': user_content})
                 if isinstance(assistant_content, str) and assistant_content.strip():
                     fallback.append({'role': 'assistant', 'content': assistant_content})
-                target_dialogue = self.selected_dialogue(fallback)
+                target_dialogue = selected_dialogue(fallback, turn_capture=pinned.turn_capture)
             digest = dialogue_digest(target_dialogue)
             if self._captured_digests.get(target_session) == digest:
                 # Already captured (e.g. on_session_end ran before shutdown drained sync_turn).
-                if is_current:
+                if is_latest_turn:
                     self.last_dialogue = target_dialogue
                     self.capture_pending = False
                     self.pending_dialogue = None
                 return
-            result = self.invoke('SessionEnd', session_id=target_session, messages=target_dialogue)
+            result = self.invoke('SessionEnd', session_id=target_session, pinned=pinned, messages=target_dialogue)
             if result is not None:
                 self._record_captured(target_session, digest)
-            if is_current:
+            if is_latest_turn:
                 self.last_dialogue = target_dialogue
-            self.capture_result(result, messages=target_dialogue, session_id=target_session)
+            self.capture_result(
+                result,
+                messages=target_dialogue,
+                session_id=target_session,
+                pinned=pinned,
+                is_latest_turn=is_latest_turn,
+            )
 
     def on_pre_compress(self, messages: list[dict[str, Any]]) -> str:
         with self.lock:
             if self._closed:
                 return ''
             self.load_context()
-            if not self.active():
+            matched = self._match_turn_context(self.session_id, '', messages, consume=True)
+            pinned = matched if matched is not None else self._live_turn_context(self.session_id)
+            if not self._is_pinned_active(pinned):
                 self.discard_dialogue()
                 return ''
             self._turn_generation += 1
             self._turn_active = False
-            self.last_dialogue = self.selected_dialogue(messages)
-            result = self.invoke('PreCompact', messages=self.last_dialogue)
-            self.capture_result(result)
+            self._recall_deferred = False
+            self.last_dialogue = selected_dialogue(messages, turn_capture=pinned.turn_capture)
+            result = self.invoke('PreCompact', pinned=pinned, messages=self.last_dialogue)
+            self.capture_result(result, pinned=pinned, is_latest_turn=True)
             if result is not None:
                 self._record_captured(self.session_id, dialogue_digest(self.last_dialogue))
             if self._supports_session_start():
@@ -717,14 +953,16 @@ class CairnProvider(MemoryProvider):
             if self._closed:
                 return
             self.load_context()
-            if not self.active():
+            matched = self._match_turn_context(self.session_id, '', messages, consume=True)
+            pinned = matched if matched is not None else self._live_turn_context(self.session_id)
+            if not self._is_pinned_active(pinned):
                 self.discard_dialogue()
                 return
             if self.session_id in self._pre_adopted_sessions and not self.last_dialogue:
                 # A queued /new end callback for the previous session arrived after
                 # prefetch already adopted the new session_id; never rebind old text.
                 return
-            snapshot = self.selected_dialogue(messages or [])
+            snapshot = selected_dialogue(messages or [], turn_capture=pinned.turn_capture)
             if self.compaction_attempted:
                 snapshot = self.last_dialogue
             if not self.capture_pending or not snapshot:
@@ -744,8 +982,8 @@ class CairnProvider(MemoryProvider):
                 self.pending_dialogue = None
                 return
             self.last_dialogue = snapshot
-            result = self.invoke('SessionEnd', messages=snapshot)
-            self.capture_result(result, messages=snapshot)
+            result = self.invoke('SessionEnd', pinned=pinned, messages=snapshot)
+            self.capture_result(result, messages=snapshot, pinned=pinned, is_latest_turn=True)
             if result is not None:
                 self._record_captured(self.session_id, digest)
 
@@ -767,6 +1005,7 @@ class CairnProvider(MemoryProvider):
                 return
             self._turn_generation += 1
             self._turn_active = False
+            self._recall_deferred = False
             self._turn_prompt = ''
             previous_session_id = self.session_id
             self.session_id = new_session_id

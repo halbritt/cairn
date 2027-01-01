@@ -1256,6 +1256,223 @@ class CairnSDKProviderTests(unittest.TestCase):
         self.assertEqual(len(read_calls(self.log_path)), before)
         self.assertEqual(CONTROLS_MOD.read_control(self.home, provider.control_key)['last_capture']['outcome'], 'disabled')
 
+    def test_case_a_context_change_during_sync_turn_saves_into_original_project(self):
+        proj_a = self.root / 'proj-a-case-a'
+        proj_b = self.root / 'proj-b-case-a'
+        proj_a.mkdir(mode=0o700)
+        proj_b.mkdir(mode=0o700)
+        provider = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-a', cwd=str(proj_a))
+        key = CONTROLS_MOD.conversation_key('gateway', 'g-case-a')
+        CONTROLS_MOD.set_context(self.home, key, [str(proj_a), 'alpha'])
+
+        provider.on_turn_start(1, 'secret plan for A')
+        provider.prefetch('secret plan for A', session_id='s1')
+
+        msgs = [
+            {'role': 'user', 'content': 'secret plan for A'},
+            {'role': 'assistant', 'content': '', 'tool_calls': [
+                {'id': 'c1', 'function': {'name': 'read_file', 'arguments': '{"path":"x"}'}},
+            ]},
+            {'role': 'tool', 'tool_call_id': 'c1', 'content': 'ok'},
+            {'role': 'assistant', 'content': 'done'},
+        ]
+
+        # Flip /cairn context to proj_b while PostToolUse is running, before SessionEnd runs.
+        orig_run = PROVIDER_MOD.run_engine
+        flipped = [False]
+
+        def run_and_flip(command, payload, timeout=0):
+            res = orig_run(command, payload, timeout=timeout)
+            if payload.get('hook_event_name') == 'PostToolUse' and not flipped[0]:
+                flipped[0] = True
+                CONTROLS_MOD.set_context(self.home, key, [str(proj_b), 'beta'])
+            return res
+
+        before = len(read_calls(self.log_path))
+        with patch.object(PROVIDER_MOD, 'run_engine', side_effect=run_and_flip):
+            provider.sync_turn('secret plan for A', 'done', session_id='s1', messages=msgs)
+
+        self.assertTrue(flipped[0])
+        end_calls = [c['payload'] for c in read_calls(self.log_path)[before:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_calls), 1)
+        self.assertEqual(end_calls[0]['project_path'], str(proj_a.resolve()))
+        self.assertEqual(end_calls[0]['workstream'], 'alpha')
+        self.assertEqual(end_calls[0]['cwd'], str(proj_a))
+
+    def test_case_b_late_sync_turn_does_not_clear_next_turn_capture_flag(self):
+        provider = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-b')
+        h1 = [{'role': 'user', 'content': 'one'}, {'role': 'assistant', 'content': 'r1'}]
+        h2 = h1 + [{'role': 'user', 'content': 'two'}, {'role': 'assistant', 'content': 'partial'}]
+
+        provider.on_turn_start(1, 'one')
+        # Turn 2 starts BEFORE turn 1's queued sync_turn executes.
+        provider.on_turn_start(2, 'two')
+        provider.sync_turn('one', 'r1', session_id='s1', messages=h1)
+        # Turn 1's save must NOT clear turn 2's capture_pending flag.
+        self.assertTrue(provider.capture_pending)
+
+        # Turn 2 is interrupted (never synced) and the session ends -> turn 2 is captured.
+        before = len(read_calls(self.log_path))
+        provider.on_session_end(h2)
+        end_calls = [c['payload'] for c in read_calls(self.log_path)[before:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_calls), 1)
+        self.assertTrue(any('two' in m['text'] for m in end_calls[0]['messages']))
+
+    def test_case_c_new_race_skips_on_turn_start_recall_when_newest_cwd_opted_out(self):
+        proj_a = self.root / 'proj-a-case-c'
+        proj_b = self.root / 'proj-b-case-c'
+        proj_a.mkdir(mode=0o700)
+        proj_b.mkdir(mode=0o700)
+        (proj_b / '.cairn-no-memory').write_text('', encoding='utf-8')
+
+        provider = self._make_provider('s1', platform='cli', gateway_session_key='', cwd=str(proj_a))
+        key = CONTROLS_MOD.conversation_key('cli')
+        # cairn-controls recorded s2's opted-out folder before on_session_switch('s2') ran.
+        with CONTROLS_MOD.change_control(self.home, key) as rec:
+            rec['session_cwds'] = {'s1': str(proj_a), 's2': str(proj_b)}
+
+        before = len(read_calls(self.log_path))
+        provider.on_turn_start(1, 'private question')
+        self.assertEqual(provider.prefetch('private question', session_id='s2'), '')
+        # ZERO engine calls: private prompt must never be sent to UserPromptSubmit.
+        self.assertEqual(len(read_calls(self.log_path)), before)
+
+        # Converse: if the turn actually belongs to s1 (which is NOT opted out), prefetch
+        # still fulfills the deferred recall for s1.
+        provider2 = self._make_provider('s1', platform='cli', gateway_session_key='', cwd=str(proj_a))
+        with CONTROLS_MOD.change_control(self.home, key) as rec:
+            rec['session_cwds'] = {'s1': str(proj_a), 's2': str(proj_b)}
+        before2 = len(read_calls(self.log_path))
+        provider2.on_turn_start(1, 'normal s1 question')
+        self.assertEqual(len(read_calls(self.log_path)), before2)
+        recalled = provider2.prefetch('normal s1 question', session_id='s1')
+        self.assertEqual(recalled, 'Cairn note: keep PostgreSQL operational store.')
+        recall_calls = [c['payload'] for c in read_calls(self.log_path)[before2:] if c['payload']['hook_event_name'] == 'UserPromptSubmit']
+        self.assertEqual(len(recall_calls), 1)
+        self.assertEqual(recall_calls[0]['session_id'], 's1')
+        self.assertEqual(recall_calls[0]['cwd'], str(proj_a))
+
+    def test_case_d_non_gateway_resume_saves_and_retries_s1_under_s1_project(self):
+        proj_a = self.root / 'proj-a-case-d'
+        proj_b = self.root / 'proj-b-case-d'
+        proj_a.mkdir(mode=0o700)
+        proj_b.mkdir(mode=0o700)
+
+        provider = self._make_provider('s1', platform='tui', gateway_session_key='', cwd=str(proj_a))
+        CONTROLS_MOD.set_context(self.home, CONTROLS_MOD.conversation_key('gateway', 's1'), [str(proj_a), 'alpha'])
+        CONTROLS_MOD.set_context(self.home, CONTROLS_MOD.conversation_key('gateway', 's0'), [str(proj_b), 'beta'])
+
+        msgs_s1 = [{'role': 'user', 'content': 'A text'}, {'role': 'assistant', 'content': 'ok'}]
+        provider.on_turn_start(1, 'A text')
+        provider.on_session_switch('s0', reason='resume')
+        self.assertEqual(provider.session_id, 's0')
+        self.assertEqual(provider.binding['project_path'], str(proj_b.resolve()))
+
+        # 1. Queued s1 save succeeds -> attributed to s1 and proj_a (NOT s0's proj_b).
+        before = len(read_calls(self.log_path))
+        provider.sync_turn('A text', 'ok', session_id='s1', messages=msgs_s1)
+        end_calls = [c['payload'] for c in read_calls(self.log_path)[before:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_calls), 1)
+        self.assertEqual(end_calls[0]['session_id'], 's1')
+        self.assertEqual(end_calls[0]['project_path'], str(proj_a.resolve()))
+        self.assertEqual(end_calls[0]['workstream'], 'alpha')
+
+        # 2. If queued s1 save FAILS after resume to s0 (bound to proj_b), /cairn retry from s0
+        # must still save s1 under s1's failed-turn project (proj_a / alpha), not proj_b.
+        provider2 = self._make_provider('s1b', platform='tui', gateway_session_key='', cwd=str(proj_a))
+        CONTROLS_MOD.set_context(self.home, CONTROLS_MOD.conversation_key('gateway', 's1b'), [str(proj_a), 'alpha'])
+        CONTROLS_MOD.set_context(self.home, CONTROLS_MOD.conversation_key('gateway', 's0b'), [str(proj_b), 'beta'])
+        msgs_fail = [{'role': 'user', 'content': 'A failed text'}, {'role': 'assistant', 'content': 'ok'}]
+        provider2.on_turn_start(1, 'A failed text')
+        provider2.on_session_switch('s0b', reason='resume')
+        self._set_responses(SessionEnd={'returncode': 1, 'stderr': 'transient fail'})
+        provider2.sync_turn('A failed text', 'ok', session_id='s1b', messages=msgs_fail)
+
+        self._set_responses(SessionEnd={'returncode': 0, 'response': {'cairn_status': {'last_capture': {'outcome': 'saved'}}}})
+        before_retry = len(read_calls(self.log_path))
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=msgs_fail) as read_hist:
+            out = COMMANDS_MOD.retry(self.home, CONTROLS_MOD.conversation_key('gateway', 's0b'))
+        read_hist.assert_called_once_with(self.home, 's1b')
+        self.assertIn('Pending: no.', out)
+        retry_calls = [c['payload'] for c in read_calls(self.log_path)[before_retry:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(retry_calls), 1)
+        self.assertEqual(retry_calls[0]['session_id'], 's1b')
+        self.assertEqual(retry_calls[0]['project_path'], str(proj_a.resolve()))
+        self.assertEqual(retry_calls[0]['workstream'], 'alpha')
+
+    def test_cases_g_and_k_per_turn_pinning_with_turn2_and_interrupted_turns(self):
+        proj_a = self.root / 'proj-a-gk'
+        proj_b = self.root / 'proj-b-gk'
+        proj_a.mkdir(mode=0o700)
+        proj_b.mkdir(mode=0o700)
+
+        # Case G: /cairn context B + turn 2 starts before turn 1's queued save runs.
+        provider_g = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-g', cwd=str(proj_a))
+        key_g = CONTROLS_MOD.conversation_key('gateway', 'g-case-g')
+        CONTROLS_MOD.set_context(self.home, key_g, [str(proj_a), 'alpha'])
+        provider_g.on_turn_start(1, 'turn one in A')
+        CONTROLS_MOD.set_context(self.home, key_g, [str(proj_b), 'beta'])
+        provider_g.on_turn_start(2, 'turn two in B')
+
+        before_g = len(read_calls(self.log_path))
+        provider_g.sync_turn(
+            'turn one in A', 'ok', session_id='s1',
+            messages=[{'role': 'user', 'content': 'turn one in A'}, {'role': 'assistant', 'content': 'ok'}],
+        )
+        end_g = [c['payload'] for c in read_calls(self.log_path)[before_g:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_g), 1)
+        self.assertEqual(end_g[0]['project_path'], str(proj_a.resolve()))
+        self.assertEqual(end_g[0]['workstream'], 'alpha')
+        self.assertEqual(end_g[0]['cwd'], str(proj_a))
+
+        # Now turn 2 syncs -> uses turn 2's pinned project B.
+        before_g2 = len(read_calls(self.log_path))
+        provider_g.sync_turn(
+            'turn two in B', 'ok2', session_id='s1',
+            messages=[{'role': 'user', 'content': 'turn two in B'}, {'role': 'assistant', 'content': 'ok2'}],
+        )
+        end_g2 = [c['payload'] for c in read_calls(self.log_path)[before_g2:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_g2), 1)
+        self.assertEqual(end_g2[0]['project_path'], str(proj_b.resolve()))
+        self.assertEqual(end_g2[0]['workstream'], 'beta')
+
+        # Case K: folder changes from A to B before turn 2 starts while turn 1's save is queued.
+        provider_k = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-k', cwd=str(proj_a))
+        key_k = CONTROLS_MOD.conversation_key('gateway', 'g-case-k')
+        with CONTROLS_MOD.change_control(self.home, key_k) as rec:
+            rec['session_cwds'] = {'s1': str(proj_a)}
+        provider_k.on_turn_start(1, 'turn one in folder A')
+        with CONTROLS_MOD.change_control(self.home, key_k) as rec:
+            rec['session_cwds'] = {'s1': str(proj_b)}
+        provider_k.on_turn_start(2, 'turn two in folder B')
+
+        before_k = len(read_calls(self.log_path))
+        provider_k.sync_turn(
+            'turn one in folder A', 'ok', session_id='s1',
+            messages=[{'role': 'user', 'content': 'turn one in folder A'}, {'role': 'assistant', 'content': 'ok'}],
+        )
+        end_k = [c['payload'] for c in read_calls(self.log_path)[before_k:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_k), 1)
+        self.assertEqual(end_k[0]['cwd'], str(proj_a))
+
+        # Interrupted turn matching: turn 1 in A is interrupted (never synced), then /cairn context B
+        # and turn 2 in B syncs -> turn 2 must NOT inherit turn 1's project A (no blind FIFO pop).
+        provider_i = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-int', cwd=str(proj_a))
+        key_i = CONTROLS_MOD.conversation_key('gateway', 'g-case-int')
+        CONTROLS_MOD.set_context(self.home, key_i, [str(proj_a), 'alpha'])
+        provider_i.on_turn_start(1, 'interrupted turn in A')
+        CONTROLS_MOD.set_context(self.home, key_i, [str(proj_b), 'beta'])
+        provider_i.on_turn_start(2, 'completed turn in B')
+        before_i = len(read_calls(self.log_path))
+        provider_i.sync_turn(
+            'completed turn in B', 'done', session_id='s1',
+            messages=[{'role': 'user', 'content': 'completed turn in B'}, {'role': 'assistant', 'content': 'done'}],
+        )
+        end_i = [c['payload'] for c in read_calls(self.log_path)[before_i:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_i), 1)
+        self.assertEqual(end_i[0]['project_path'], str(proj_b.resolve()))
+        self.assertEqual(end_i[0]['workstream'], 'beta')
+
 
 def _native_compaction_parity_check() -> None:
     """Assert 100% parity between engine.is_compaction_summary_message and Hermes core."""
