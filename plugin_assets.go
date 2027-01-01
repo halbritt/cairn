@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed skills/cairn skills/cairn-coordinator integrations/opencode/plugin.js integrations/hermes/__init__.py integrations/hermes/commands.py integrations/hermes/commands-plugin.yaml integrations/hermes/controls.py integrations/hermes/coordination.py
+//go:embed skills/cairn skills/cairn-coordinator integrations/opencode/plugin.js integrations/hermes/cairn/__init__.py integrations/hermes/cairn/provider.py integrations/hermes/cairn/engine.py integrations/hermes/cairn/controls.py integrations/hermes/cairn/plugin.yaml integrations/hermes/cairn/README.md integrations/hermes/commands.py integrations/hermes/commands-plugin.yaml integrations/hermes/coordination.py
 var pluginAssets embed.FS
 
 // PluginAssets returns an fs.FS containing the embedded plugin renderer inputs

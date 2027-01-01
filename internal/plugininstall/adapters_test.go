@@ -37,7 +37,17 @@ func newAdapterFixture(t *testing.T, kind installation.Harness, real bool) fixtu
 		put(t, filepath.Join(data, "event-profiles", "fixture.token"), "fixture-only")
 	}
 	assets := f.Opts.Assets.(fstest.MapFS)
-	for _, name := range []string{"__init__.py", "commands.py", "controls.py", "commands-plugin.yaml", "coordination.py"} {
+	for _, name := range []string{
+		"cairn/__init__.py",
+		"cairn/provider.py",
+		"cairn/engine.py",
+		"cairn/controls.py",
+		"cairn/plugin.yaml",
+		"cairn/README.md",
+		"commands.py",
+		"commands-plugin.yaml",
+		"coordination.py",
+	} {
 		path := "integrations/hermes/" + name
 		body, err := fs.ReadFile(os.DirFS("../.."), path)
 		if err != nil {
