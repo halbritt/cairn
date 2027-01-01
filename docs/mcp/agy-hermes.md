@@ -87,15 +87,19 @@ select the tools you need. Include search and pull for the read check, and
 remember for the disposable write check. Start a fresh Hermes session and
 follow the [read and write checks](overview.md#verify-the-connection).
 
-The optional Cairn provider adds task/resume retrieval and selected capture
-through the shared lifecycle engine. It uses Hermes's external memory-provider
-slot. Built-in `MEMORY.md` and `USER.md` remain independent.
+The optional Cairn memory provider (`integrations/hermes/cairn`, requiring
+Hermes Agent v1.1.0+ and `hermes_sdk`) adds task/resume retrieval and selected
+capture through the shared lifecycle engine. It uses Hermes's external
+memory-provider slot (`memory.provider: cairn`). Built-in `MEMORY.md` and
+`USER.md` remain independent.
 
-Follow [Hermes installation](../hermes-lifecycle.md#installation) for its Python
-environment, existing connection configuration, provider settings, and restart
-steps. The installer has deployment-specific defaults: inspect its `--help` and
-set paths for your installation. The installer refuses to replace a conflicting
-external provider, so review the existing configuration first.
+Follow [Hermes installation](../hermes-lifecycle.md#installation) to install via
+`cairn plugin install`, standalone `hermes memory setup cairn`, or the legacy
+Python installer script, and to enable the optional `cairn-controls` companion
+plugin (needed for `/cairn` controls, live working-directory tracking, bare
+`continue` recall and messaging `/compress` retry). Review existing
+`memory.provider` settings first because the installers refuse to overwrite a
+conflicting external provider.
 
 Explicit MCP tools and lifecycle requests use different retrieval labels:
 profile-level labels for shared MCP connections, actual session labels for the

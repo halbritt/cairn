@@ -1,21 +1,77 @@
 # Hermes shared memory
 
-The Cairn provider connects interactive Hermes CLI and messaging gateway turns
-to the shared lifecycle engine. Explicit search, pull, remember and edit use
-Hermes's ordinary MCP tools; selected capture uses the installed Claude selector
-without changing Hermes's task model. The adapter occupies Hermes's one external
-memory-provider slot. Built-in `MEMORY.md` and `USER.md` remain independent.
-Native memory writes are not mirrored or bulk imported.
+The Cairn provider connects interactive Hermes Agent (v1.1.0+) CLI and messaging
+gateway turns to the shared lifecycle engine through Hermes's public
+`hermes_sdk`. Explicit search, pull, remember and edit use Hermes's ordinary MCP
+tools; selected capture uses the configured local selector without changing
+Hermes's task model. The provider occupies Hermes's one external memory-provider
+slot (`memory.provider: cairn`). Built-in `MEMORY.md` and `USER.md` remain
+independent. Native memory writes are not mirrored or bulk imported.
+
+## Package layout
+
+The Hermes integration is split into three packages so the core memory provider
+stays 100% SDK-compliant while optional companion capabilities remain isolated:
+
+- **`plugins/cairn`** (source: `integrations/hermes/cairn/`): SDK-compliant
+  `MemoryProvider` plugin (`__init__.py`, `provider.py`, `engine.py`,
+  `controls.py`, `plugin.yaml`, `README.md`, with `requires_hermes: ">=1.1.0"`).
+  Uses `hermes_sdk` (`Plugin.memory(CairnProvider)`, `MemoryProvider`,
+  `RecallStatus`, `is_trivial_prompt`) with zero private Hermes Core imports,
+  and passes `hermes plugins manifest --check` and
+  `hermes plugins validate --require-sdk`. Returns no duplicate tool schemas.
+- **`plugins/cairn-controls`** (source: `integrations/hermes/commands.py`,
+  `integrations/hermes/commands-plugin.yaml`, plus shared `controls.py` and
+  `engine.py`): optional companion plugin using `hermes_sdk` command and hook
+  decorators (`@plugin.command`, `turn.before_start`, `turn.reply_ready`,
+  `command.before_dispatch`) for `/cairn` conversation controls, live
+  per-session working directory tracking, bare `"continue"` resume recall, and
+  pending-capture retry before messaging `/compress`. Because `/cairn retry`
+  still reads active session rows through `hermes_state.SessionDB` (deprecated
+  and scheduled for removal in Hermes v1.3.0) for exact digest verification,
+  `cairn-controls` does not pass `--require-sdk`.
+- **`plugins/cairn-coordination`** (source: `integrations/hermes/coordination.py`):
+  optional session presence and native inbox wake delivery for messaging
+  profiles. Remains on private Hermes gateway, process-registry and approval
+  internals and does not pass `--require-sdk`.
 
 ## Installation
 
-Use the Python environment belonging to Hermes (it supplies PyYAML):
+Install into a Hermes profile using one of three routes:
+
+1. **Cairn Go plugin installer (recommended):** run `cairn plugin install hermes`
+   with `--profile NAME --collection NAME` (or omit both to reuse an existing
+   Cairn connection in the Hermes profile). This publishes `cairn-skill`,
+   `cairn`, `cairn-controls`, and `cairn-coordination` with per-plugin
+   `installation.json` files. Enable `cairn-skill` and `cairn-controls` (plus
+   `cairn-coordination` for messaging profiles), set `memory.provider: cairn` in
+   `config.yaml`, and run `cairn plugin switch hermes` when replacing a legacy
+   installation.
+2. **Standalone Hermes memory setup:** copy or install `integrations/hermes/cairn`
+   into `$HERMES_HOME/plugins/cairn` and run:
+
+```sh
+hermes memory setup cairn
+```
+
+   Setup prompts for paths to `cairn`, `cairn-lifecycle`, the local Unix API
+   socket, an existing Cairn profile token **file** path (never a raw token
+   value; must be an existing regular file), the collection name (`repo`), and
+   the local selector executable (plus optional model). It writes
+   `$HERMES_HOME/cairn/engine.json` and `$HERMES_HOME/cairn-lifecycle.json`
+   atomically with mode `0600`. It refuses to overwrite a plugin managed by
+   `installation.json`, a selected lifecycle generation, or a
+   `cairn-lifecycle.json` written by another tool. Standalone setup configures
+   the memory provider only; register MCP tools, skills and `cairn-controls`
+   separately if needed.
+3. **Legacy Python installer script:** use the Python environment belonging to
+   Hermes (it supplies PyYAML):
 
 ```sh
 ~/.hermes/hermes-agent/venv/bin/python scripts/install-hermes-integration.py
 ```
 
-Defaults use `~/.hermes`, the existing hosted connection in
+Defaults for the Python script use `~/.hermes`, the existing hosted connection in
 `~/.config/opencode/cairn.json` and the installed Claude binary and model.
 The installer installs the [bundled skill](../skills/cairn/SKILL.md) and its
 `references/` files. It replaces a profile skill only when that skill is an
@@ -28,12 +84,14 @@ each separate profile, `--native-config` for another existing hosted profile, or
 `--skill`, `--claude` and `--model` for their installed locations. The collection's
 `repo` remains independent of the Hermes working directory.
 
-The installer copies the provider (`__init__.py` and `controls.py`) into
-`plugins/cairn`, removes files left there by the retired Python engine, writes
-`cairn-lifecycle.json` and `cairn/engine.json`, and installs
-`skills/cairn/SKILL.md` with the skill's `references/` files. It also installs and enables the `cairn-controls`
-commands plugin.
-It adds `mcp_servers.cairn` and `memory.provider: cairn`, retaining other settings.
+The Python script copies the SDK memory provider package (`__init__.py`,
+`provider.py`, `engine.py`, `controls.py`, `plugin.yaml`, `README.md`) into
+`plugins/cairn`, copies `cairn-controls` (`__init__.py`, `controls.py`,
+`engine.py`, `plugin.yaml`) into `plugins/cairn-controls`, removes files left by
+the retired Python engine, writes `cairn-lifecycle.json` and `cairn/engine.json`,
+and installs `skills/cairn/SKILL.md` with the skill's `references/` files. It
+enables `cairn-controls`, adds `mcp_servers.cairn` and `memory.provider: cairn`,
+and retains other settings.
 The MCP launch passes `--client-harness hermes`, so [observed clients](client-observations.md)
 lists this connection with harness `hermes`. An installation made before this label
 existed reports `unknown` until its launch has the flag.
@@ -113,15 +171,16 @@ and state settings, so the installer refuses simultaneous model/recall overrides
 and leaves an existing `cairn/engine.json` intact for reversal. Selected mode uses
 that configuration's selector and does not require a global Claude executable.
 
-Required Python remains installed for the actual Hermes `MemoryProvider`,
-registration handles, request middleware, original-dialogue translation and
-conversation controls. Missing, changed or refusing selected code follows the
-provider's existing failure warning and pending-capture behavior. An absent or
-invalid event row in the command table refuses that event; the provider has no
-fallback command. Child output is kept out of the public failure diagnostic.
-Timeout and Python interruption clean up this invocation's process group before
-returning or propagating the interruption. Abrupt host death is not a clean
-shutdown guarantee, and this adds no public Store cancellation attestation.
+Required Python remains installed for the SDK `MemoryProvider` (`cairn`),
+original-dialogue translation, tool-observation extraction and the optional
+`cairn-controls` companion plugin. Missing, changed or refusing selected code
+follows the provider's existing failure warning and pending-capture behavior. An
+absent or invalid event row in the command table refuses that event; the
+provider has no fallback command. Child output is kept out of the public failure
+diagnostic. Timeout and Python interruption clean up this invocation's process
+group before returning or propagating the interruption. Abrupt host death is not
+a clean shutdown guarantee, and this adds no public Store cancellation
+attestation.
 
 In a selected generation, unbound Hermes `PostToolUse` and `PostToolUseFailure`
 use the checked `memory` entry alongside `SessionStart` and `UserPromptSubmit`;
@@ -131,9 +190,10 @@ pipeline, while lexical ambient and `agent_tools` remain separate supported
 modes. There is no `PreToolUse` row. The installer refuses a selection whose
 profiles carry an inbox-recall binding.
 
-The focused tests run without Hermes or Go. `scripts/test_hermes_lifecycle.py`
-and `scripts/test_r03_hermes_commands.py` exercise the provider with fake
-command tables, mocked or scripted child processes and process-group cleanup.
+The focused tests run without Hermes or Go. `scripts/test_hermes_lifecycle.py`,
+`scripts/test_hermes_sdk_provider.py` and `scripts/test_r03_hermes_commands.py`
+exercise the SDK provider and controls plugin with fake command tables, mocked
+or scripted child processes and process-group cleanup.
 `scripts/test_hermes_coordination.py` covers provider observations and the
 socket bridge, and `scripts/test_r03_hermes_installer.py` checks the installer's
 selection arguments. They do not build or run `cairn-lifecycle` or
@@ -146,69 +206,142 @@ quality or qualify live Slack gateway restarts.
 
 ## Conversation controls
 
-Use `/cairn` in the CLI or `!cairn` in Slack. Commands work before the first
-agent turn. `status` shows the chosen context, last recalled IDs/versions, last
-capture outcome and duration, saved IDs and whether capture is pending. It makes
-no model calls. Routine successful turns remain quiet.
+Enable the optional `cairn-controls` companion plugin for `/cairn` in the CLI or
+`!cairn` in messaging gateways. Commands work before the first agent turn.
+`status` shows the chosen context, last recalled IDs/versions, last capture
+outcome and duration, saved IDs and whether capture is pending. It makes no
+model calls. Routine successful turns remain quiet.
+
+In addition to slash commands, `cairn-controls` supplies three behaviors that
+Hermes's `MemoryProvider` interface does not provide on its own:
+
+- **Live per-session working directory tracking:** `turn.before_start` and
+  `turn.reply_ready` hooks record the active session's live `cwd` (up to 32
+  recent session entries per conversation control record) so the memory provider
+  sees mid-session directory changes and gateway working directories. **Without
+  `cairn-controls` enabled, a mid-session move into a `.cairn-no-memory` folder
+  is not seen**, and a gateway chat that receives no initial `cwd` falls back to
+  `TERMINAL_CWD` or the process directory.
+- **Bare `"continue"` resume recall:** Hermes's `is_trivial_prompt()` gate skips
+  `MemoryProvider.prefetch()` for bare `"continue"`. `cairn-controls` runs
+  `UserPromptSubmit` with `source="resume"` in `turn.before_start` and injects
+  the recall wrapped in `<cairn-recall-context>` tags via `AddContext`. Without
+  `cairn-controls`, bare `"continue"` does not trigger automatic recall.
+- **Pending-capture retry before messaging `/compress`:** `command.before_dispatch`
+  detects `/compress` and retries any pending unconfirmed capture as `PreCompact`
+  before Hermes's compression helper runs.
 
 `context <existing-project-directory> [workstream]` binds this conversation
 independently of its terminal directory. Quote paths containing spaces.
 `context` shows the choice; `context clear` restores automatic project selection.
-Slack choices persist across reset/restart and are isolated by Hermes's native
-conversation key. CLI choices belong to that process. These labels do not grant
-permissions or change the shared collection identity.
+Gateway choices persist across reset/restart and are isolated by Hermes's native
+conversation key. CLI choices belong to that process (keyed by Linux boot ID,
+PID and process start time). These labels do not grant permissions or change the
+shared collection identity.
 
-`retry` retries pending capture using the live provider, or after restart reads
-at most 64 active messages from Hermes's existing history. The normalized snapshot
-must exactly match the saved digest. Compacted, changed or missing history is
-refused; use explicit memory tools if the original snapshot is unavailable.
+`retry` reads at most 64 active messages from Hermes's session store (currently
+via `hermes_state.SessionDB`, deprecated and scheduled for removal in Hermes
+v1.3.0) and runs capture using the recorded pending `cwd` (skipping capture and
+marking it disabled if either the pending `cwd` or the current live `cwd` is
+opted out via `.cairn-no-memory`). The normalized snapshot must match the saved
+`pending_digest`; **`/cairn retry` refuses when the stored session text differs
+from what was pending capture (for example after secret redaction, compaction or
+history edits)**, directing the user to explicit memory tools instead.
+
+**Pending-capture limit:** each conversation control record holds at most **one**
+pending failed save at a time. When a newer session in the same conversation
+saves cleanly, an earlier session's unconfirmed pending capture is preserved so
+it remains retryable until retried or discarded; if the newer current session
+also fails to save, its pending capture replaces the older one (while a late
+failure from a non-current session never overwrites a different session's
+pending capture).
+
 `discard` explicitly abandons that pending retry so context can be changed.
-It does not delete shared notes. Local control files contain context, identifiers,
-outcomes and digests, never another copy of conversation text.
+It does not delete shared notes. Local control files under
+`$HERMES_HOME/cairn/conversations/` (mode `0600`) contain context, identifiers,
+recorded `session_cwds`, outcomes and digests, never another copy of
+conversation text.
 
 ## Event and identity contract
 
-The provider registers pre-turn, completed-turn and tool-result hooks, plus LLM
-request middleware. Registrations belong to each provider instance and are
-released on shutdown; gateway agent recreation does not accumulate callbacks.
-Callbacks check the actual session ID and context-local `HERMES_HOME`, keeping
-conversations and profiles separate. The actual turn event binds dialogue to its
-session label; queued `/new` callbacks cannot overwrite a subsequent `/resume`.
-Each provider retains at most 32 recognized labels. Cairn engine state filenames use SHA-256
-keys; the original Hermes session label is retained in task/run scope.
+`CairnProvider` is declared via `hermes_sdk.Plugin.memory(CairnProvider)`. It
+registers no hooks or LLM request middleware of its own; Hermes's
+`MemoryManager` creates a fresh provider instance per manager and drives
+`initialize`, `on_turn_start`, `prefetch`, `recall_status`, `sync_turn`,
+`on_pre_compress`, `on_session_end`, `on_session_switch` and `shutdown`.
+Each provider retains at most 32 recognized session labels and at most 32
+captured-digest entries. Cairn engine state filenames use SHA-256 keys; the
+original Hermes session label is retained in task/run scope.
+
+Because `on_turn_start` receives no `session_id` from Hermes, if a queued `/new`
+session switch races ahead and `prefetch` arrives with a new `session_id`, the
+provider adopts the new session, rekeys the conversation control record on
+non-gateway surfaces without a `gateway_session_key`, and reruns recall within a
+7-second deadline (fitting inside Hermes's 8-second external prefetch limit).
+Recall runs outside the provider lock, fenced by turn generation and session ID,
+so a slow recall from an earlier turn cannot leak into a later turn. Non-gateway
+`on_session_switch` calls without a `gateway_session_key` also rekey the control
+record so bindings, `session_cwds` and pending retries stay aligned with
+`cairn-controls`.
+
+Tool observations (`PostToolUse` for `read_file`, `write_file` and `patch` file
+paths, and `PostToolUseFailure` safe `error_type` tokens) are derived from the
+latest turn's messages during `sync_turn`; raw tool outputs are never sent to
+the engine or logged.
 
 Hermes shares MCP connections within a profile. Explicit tools therefore carry
 profile labels, not attested per-turn or per-session identity. Lifecycle requests
 use the actual Hermes session label. Ordinary repository-scoped notes are
 intentionally shared between profiles, surfaces and other agents.
 
-Working-directory hints prefer Hermes's per-task/per-session terminal state and
-per-task override, then the configured `TERMINAL_CWD` and process directory.
-Prompt paths/quoted errors and observed file/error identifiers feed the shared
-retrieval policy. Slack's workspace, conversation, sender and thread mapping
-remains Hermes's responsibility; the resulting session ID owns local state.
+Working-directory hints prefer the per-session `session_cwds` recorded by
+`cairn-controls`, then the initial `cwd` supplied to `initialize`/`on_turn_start`,
+then `TERMINAL_CWD` and the process directory. Prompt paths/quoted errors and
+observed file/error identifiers feed the shared retrieval policy. Gateway
+workspace, conversation, sender and thread mapping remains Hermes's
+responsibility; the resulting session ID owns local state.
 
 ## Recall and selected capture
 
-Recall runs before an owner turn, including a bare `continue` or `resume`.
-Request middleware appends at most 12,000 UTF-8 bytes of Cairn context to the API
-copy. It does not use Hermes's persisted `api_content` sidecar. Tool-loop requests
-reuse one bundle; the next owner turn searches again because no Cairn bundle
-remains in stored history. Changed notes and context evicted by compaction are
-eligible again. Unrelated prompts receive no optional boilerplate.
+Recall runs in `on_turn_start` for non-trivial prompts and is returned to Hermes
+through `MemoryProvider.prefetch()` (with `recall_status()` reporting the count
+of recalled Cairn records). Bare `"resume"` is recalled by `CairnProvider` with
+`source="resume"`; bare `"continue"` is skipped by Hermes's `is_trivial_prompt()`
+gate and handled by companion `cairn-controls` (`turn.before_start` returning
+`AddContext`). Recalled context is capped at 12,000 UTF-8 bytes, and any
+`<memory-context>` or `<cairn-recall-context>` tags inside recalled notes are
+escaped so injected blocks cannot close early.
 
-Completed-turn capture runs synchronously before Hermes returns the finished
-turn. The pre-compaction callback checkpoints original dialogue before it is
-removed. Gateway manual `/compress` uses a helper with memory disabled, so the
-live provider observes `pre_command` to checkpoint its retained original turn
-before that helper runs. A bounded in-memory pending turn permits retries after
-failed capture, including interruption and compression. Unchanged selected dialogue uses the shared digest to skip another
-selector call at compaction or exit. Successful compaction does not re-extract
-its summary during shutdown. Failed operations remain retryable.
+Unlike the retired `llm_request` middleware, **Hermes persists recall returned
+from `prefetch()` (and from `cairn-controls`'s `turn.before_start` `AddContext`)
+in the turn's user row `api_content` sidecar—or as an appended fenced text part
+on multimodal turns—and replays it across tool-loop requests for that turn**.
+Cairn capture ignores `api_content` and strips Hermes `<memory-context>` and
+Cairn `<cairn-recall-context>` fenced blocks from multimodal text parts (while
+preserving user-typed messages that merely mention those tags), so recalled
+notes are never re-captured as original dialogue. The next owner turn searches
+again, so changed notes and context evicted by compaction remain eligible.
+Unrelated prompts receive no optional boilerplate.
+
+Completed-turn capture runs in Hermes's background `sync_turn` worker rather
+than blocking turn completion. Because background work is subject to Hermes's
+shutdown drain, `on_session_end` captures an un-synced non-empty turn on
+one-shot CLI exits and deduplicates against digests already captured by
+`sync_turn` or `on_pre_compress`, as well as pending state already resolved by
+`/cairn retry` or `/cairn discard`. The pre-compaction callback
+(`on_pre_compress`) checkpoints original dialogue before it is removed and
+triggers `SessionStart` (`source="compact"`). Gateway manual `/compress` uses a
+helper with memory disabled, so `cairn-controls` observes
+`command.before_dispatch` to retry any pending capture as `PreCompact` before
+that helper runs. Unchanged selected dialogue uses the shared digest to skip
+duplicate selector calls at compaction or exit. Successful compaction does not
+re-extract its summary during shutdown. Failed operations remain retryable.
 
 Capture reads at most 64 recent messages and the shared engine bounds selected
 original user/assistant text to 24,000 UTF-8 bytes. It excludes tool results,
-assistant tool-call narration, reasoning, compaction summaries and `api_content`.
+assistant tool-call narration, reasoning, compaction summaries (via a local
+stdlib-only matcher mirroring Hermes's summary markers, since `hermes_sdk` does
+not expose one yet), `api_content` and injected multimodal recall fences.
 Reusable decisions/corrections and unfinished-work checkpoints are saved
 separately; existing candidate notes are read before revision. When an optional
 candidate expansion exhausts its receipt budget, selection uses the candidates
@@ -216,43 +349,59 @@ already read. Other failures still propagate. A matching topic outside that
 set requires explicit reconciliation before any revision. There is no
 adapter transcript spool, background capture worker or new daemon.
 
-Each provider serializes its own operations. The engine also uses a per-session
-file lock. Capture selection has a 35-second default timeout, which a positive
-integer `selector_timeout_ms` of at most 150,000 in the memory configuration
-replaces. Individual Cairn calls have five seconds. Each hook command has 13
-seconds for recall and tool events and 150 seconds for capture. A plugin
-installed by `cairn plugin install` instead waits as long as its
-`installation.json` says: the time the hook budgets for the event, which
+Each provider serializes its own operations (releasing its lock while
+`UserPromptSubmit` recall runs so a slow recall cannot stall a newer turn). The
+engine also uses a per-session file lock. Capture selection has a 35-second
+default timeout, which a positive integer `selector_timeout_ms` of at most
+150,000 in the memory configuration replaces. Individual Cairn calls have five
+seconds. Each hook command has 13 seconds for recall and tool events and 150
+seconds for capture; note that Hermes enforces a fixed 8-second timeout on
+external `MemoryProvider.prefetch()` calls (so recall is triggered in
+`on_turn_start` and any `prefetch()` session-adoption rerun is capped at 7
+seconds). A plugin installed by `cairn plugin install` instead waits as long as
+its `installation.json` says: the time the hook budgets for the event, which
 includes the hook's start-up and reply (see
-[the harness hook reference](reference/harness-hook.md)). Synchronous
-capture adds turn-completion latency, but does not depend on Hermes's five-second
-background drain. A checked capture is instead handed to a background worker
-(see the harness hook reference); a hook reply's `systemMessage`, such as a
-skipped save or the session-start warning about an earlier failed one, is
-shown once through Hermes's warning callback. Failures are labelled in Hermes logs and CLI warnings; tool
-output and dialogue are excluded from those diagnostics. Abrupt process death
-can still lose work, and selection remains fallible.
+[the harness hook reference](reference/harness-hook.md)). A checked capture is
+handed to a background worker (see the harness hook reference); a hook reply's
+`systemMessage`, such as a skipped save or the session-start warning about an
+earlier failed one, is shown once through Hermes's warning callback when
+provided. Failures are labelled in Hermes logs and CLI warnings; tool output and
+dialogue are excluded from those diagnostics. Abrupt process death can still
+lose work, and selection remains fallible.
 
-`CAIRN_LIFECYCLE_DISABLED=1`, `.cairn-no-memory` in the working directory, the
-explicit project directory or any directory above either, and
+`CAIRN_LIFECYCLE_DISABLED=1`, `.cairn-no-memory` in the working directory, its
+git repository root or the bound project directory, and
 `CAIRN_LIFECYCLE_CHILD=1` disable automatic memory. Child, cron, flush
 and auxiliary runs are excluded. An observed opt-out also discards pending
-dialogue so re-enabling does not capture it later. Explicit tools remain available.
+dialogue for the current session (without clearing a different session's
+pending retry in the control record) so re-enabling does not capture it later.
+Explicit tools remain available.
 
-The initial native target is the installed Hermes chat-completions request path
-used by its CLI and Slack gateway. Other transports must pass their native
-request-format checks before recall is claimed for them.
+Recall and capture use Hermes's `MemoryProvider` contract across CLI and
+messaging gateway surfaces, under both `plugins.isolation: in_process` and
+`plugins.isolation: host`.
 
 ## Verification
 
-Run focused Hermes lifecycle and coordination regressions without Hermes:
+Run focused Hermes SDK, lifecycle and coordination regressions without Hermes:
 
 ```sh
+python3 -B scripts/test_hermes_sdk_provider.py
 python3 -B scripts/test_hermes_lifecycle.py
 python3 -B scripts/test_hermes_coordination.py
 python3 -B scripts/test_r03_hermes_commands.py
 python3 -B scripts/test_r03_hermes_installer.py
 python3 -B scripts/test_hermes_installer_rerun.py
+```
+
+With Hermes Agent v1.1.0+ installed, validate the SDK memory provider package
+and run the dual-isolation (`in_process` and `host`) native check in disposable
+homes (never against a live profile):
+
+```sh
+hermes plugins manifest integrations/hermes/cairn --check
+hermes plugins validate integrations/hermes/cairn --require-sdk
+python3 -B scripts/test_hermes_sdk_provider.py --native
 ```
 
 To exercise the installer in a real Hermes conversation, set
