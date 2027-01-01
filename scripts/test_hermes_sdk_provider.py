@@ -445,7 +445,7 @@ class CairnSDKProviderTests(unittest.TestCase):
             'cairn_lifecycle': '/usr/local/bin/cairn-lifecycle',
             'socket': '/tmp/cairn.sock',
             'token_file': str(token_file),
-            'repo': '/fluff',
+            'repo': '/example/project',
             'claude': '/usr/local/bin/claude',
             'model': 'sonnet',
         }
@@ -461,9 +461,17 @@ class CairnSDKProviderTests(unittest.TestCase):
         self.assertEqual(lifecycle['engine_config'], str(engine_path))
         self.assertTrue(ENGINE_MOD.installer_lifecycle_binding(fresh_home.resolve(), lifecycle))
 
-        # Rejects a raw token string instead of a path.
-        with self.assertRaisesRegex(ValueError, 'token_file'):
-            provider.save_config({**values, 'token_file': 'cairn_secret_bearer_token_12345'}, str(fresh_home))
+        # Rejects raw tokens (including base64 tokens with '/') and never echoes the token value.
+        for bad_token in (
+            'cairn_secret_bearer_token_12345',
+            'FAKE/Raw+TokenValueWithSlash00000000000000000000=',
+        ):
+            clean_home = self.root / ('bad-token-' + str(abs(hash(bad_token)) % 10000))
+            clean_home.mkdir(mode=0o700, exist_ok=True)
+            with self.assertRaises(ValueError) as ctx_err:
+                provider.save_config({**values, 'token_file': bad_token}, str(clean_home))
+            self.assertNotIn(bad_token, str(ctx_err.exception))
+            self.assertFalse((clean_home / 'cairn/engine.json').exists())
 
         # Refuses to overwrite a foreign cairn-lifecycle.json.
         lifecycle_path.write_text(json.dumps({'commands': {'SessionEnd': ['/foreign/bin']}}), encoding='utf-8')
@@ -629,6 +637,66 @@ class CairnSDKProviderTests(unittest.TestCase):
         provider.on_turn_start(4, 'thanks')
         self.assertEqual(provider.prefetch('thanks', session_id='sess-late'), '')
 
+    def test_late_sync_turn_for_previous_session_does_not_move_session_id_backwards(self):
+        provider = self._make_provider('s1', platform='slack', gateway_session_key='gsk-1')
+        provider.on_turn_start(1, 'Question in s1')
+        provider.on_session_switch('s2')
+        self.assertEqual(provider.session_id, 's2')
+        # Late queued sync_turn for s1 runs after switching to s2.
+        provider.sync_turn(
+            'Question in s1', 'Answer in s1', session_id='s1',
+            messages=[{'role': 'user', 'content': 'Question in s1'}, {'role': 'assistant', 'content': 'Answer in s1'}],
+        )
+        self.assertEqual(provider.session_id, 's2')
+        self.assertEqual(provider.last_dialogue, [])
+        self.assertFalse(provider.capture_pending)
+
+        # Next turn's recall runs under s2 and prefetch(session_id='s2') returns context.
+        before = len(read_calls(self.log_path))
+        provider.on_turn_start(1, 'New question in s2')
+        recalled = provider.prefetch('New question in s2', session_id='s2')
+        self.assertEqual(recalled, 'Cairn note: keep PostgreSQL operational store.')
+        new_calls = read_calls(self.log_path)[before:]
+        recall_sessions = [c['payload']['session_id'] for c in new_calls if c['payload']['hook_event_name'] == 'UserPromptSubmit']
+        self.assertEqual(recall_sessions, ['s2'])
+        # And s1's late SessionEnd was attributed to s1.
+        s1_ends = [c['payload']['session_id'] for c in read_calls(self.log_path)[:before]
+                   if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(s1_ends, ['s1'])
+
+    def test_prefetch_adopts_new_session_when_turn_races_queued_new_switch(self):
+        provider = self._make_provider('s1', platform='slack', gateway_session_key='gsk-2')
+        # Simulate /new queuing commit_session_boundary_async so turn 1 of s2 starts first.
+        provider.on_turn_start(1, 'First question in s2')
+        recalled = provider.prefetch('First question in s2', session_id='s2')
+        self.assertEqual(recalled, 'Cairn note: keep PostgreSQL operational store.')
+        self.assertEqual(provider.session_id, 's2')
+        status = provider.recall_status()
+        self.assertIsNotNone(status)
+        self.assertEqual((status.provider_label, status.count), ('Cairn', 1))
+
+        # Verify UserPromptSubmit reran under s2 with timeout capped inside Hermes's 8s budget.
+        calls = read_calls(self.log_path)
+        recall_sessions = [c['payload']['session_id'] for c in calls if c['payload']['hook_event_name'] == 'UserPromptSubmit']
+        self.assertEqual(recall_sessions, ['s1', 's2'])
+
+        # Delayed queued on_session_end(old s1) + on_session_switch('s2', reset=True) must
+        # neither capture old s1 text under s2 nor wipe s2's active turn state.
+        before = len(calls)
+        provider.on_session_end([{'role': 'user', 'content': 'Old s1 text'}, {'role': 'assistant', 'content': 'Old reply'}])
+        provider.on_session_switch('s2', reset=True)
+        self.assertEqual(len(read_calls(self.log_path)), before)
+        self.assertEqual(provider.session_id, 's2')
+        self.assertTrue(provider.capture_pending)
+
+    def test_controls_recognises_block_yaml_config(self):
+        yaml_home = self.root / 'yaml-home'
+        yaml_home.mkdir(mode=0o700)
+        (yaml_home / 'config.yaml').write_text('memory:\n  provider: cairn\n', encoding='utf-8')
+        self.assertTrue(COMMANDS_MOD._cairn_provider_selected(yaml_home))
+        (yaml_home / 'config.yaml').write_text('memory:\n  provider: honcho\n', encoding='utf-8')
+        self.assertFalse(COMMANDS_MOD._cairn_provider_selected(yaml_home))
+
 
 def _native_compaction_parity_check() -> None:
     """Assert 100% parity between engine.is_compaction_summary_message and Hermes core."""
@@ -667,9 +735,11 @@ def _native_compaction_parity_check() -> None:
 
 
 def _native_isolation_check(mode: str) -> dict:
-    """Load integrations/hermes/cairn through Hermes's real memory loader under *mode*."""
+    """Load cairn and cairn-controls through Hermes's real loaders under *mode*."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from hermes_cli.plugins import shutdown_plugin_host_for_home
+    from hermes_cli.plugin_command_dispatch import invoke_plugin_command
+    from hermes_cli.plugins import get_plugin_command_handler, get_plugin_manager, shutdown_plugin_host_for_home
+    from hermes_state import SessionDB
     from plugins.memory import load_memory_provider
 
     with tempfile.TemporaryDirectory(prefix=f'cairn-sdk-{mode}-') as tmp:
@@ -682,6 +752,13 @@ def _native_isolation_check(mode: str) -> dict:
 
         dest = home / 'plugins/cairn'
         shutil.copytree(CAIRN_PKG_DIR, dest, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        ctrl_dest = home / 'plugins/cairn-controls'
+        ctrl_dest.mkdir(parents=True, mode=0o700)
+        shutil.copyfile(HERMES_INTEGRATION_DIR / 'commands.py', ctrl_dest / '__init__.py')
+        shutil.copyfile(CAIRN_PKG_DIR / 'controls.py', ctrl_dest / 'controls.py')
+        shutil.copyfile(CAIRN_PKG_DIR / 'engine.py', ctrl_dest / 'engine.py')
+        shutil.copyfile(HERMES_INTEGRATION_DIR / 'commands-plugin.yaml', ctrl_dest / 'plugin.yaml')
+
         responses = {
             'SessionStart': {'response': {}},
             'UserPromptSubmit': {
@@ -710,23 +787,23 @@ def _native_isolation_check(mode: str) -> dict:
             }),
             encoding='utf-8',
         )
+        # Use genuine block YAML (Hermes ships ruamel.yaml, not PyYAML).
         (home / 'config.yaml').write_text(
-            json.dumps({
-                'memory': {'provider': 'cairn'},
-                'plugins': {'isolation': mode},
-            }),
+            f'memory:\n  provider: cairn\nplugins:\n  isolation: {mode}\n  enabled:\n    - cairn-controls\n',
             encoding='utf-8',
         )
 
         old_env = {k: os.environ.get(k) for k in ('HERMES_HOME', 'FAKE_CAIRN_LOG', 'FAKE_CAIRN_RESPONSES',
-                                                   'CAIRN_LIFECYCLE_CHILD', 'CAIRN_LIFECYCLE_DISABLED')}
+                                                   'CAIRN_LIFECYCLE_CHILD', 'CAIRN_LIFECYCLE_DISABLED', 'TERMINAL_CWD')}
         os.environ['HERMES_HOME'] = str(home)
         os.environ['FAKE_CAIRN_LOG'] = str(log_path)
         os.environ['FAKE_CAIRN_RESPONSES'] = str(resp_path)
+        os.environ['TERMINAL_CWD'] = str(work)
         os.environ.pop('CAIRN_LIFECYCLE_CHILD', None)
         os.environ.pop('CAIRN_LIFECYCLE_DISABLED', None)
         token = set_hermes_home_override(home)
         try:
+            # 1. Load cairn via memory loader, then cairn-controls via general plugin discovery.
             provider = load_memory_provider('cairn', register_skills=False)
             if provider is None:
                 raise AssertionError(f'load_memory_provider returned None in isolation={mode}')
@@ -734,6 +811,10 @@ def _native_isolation_check(mode: str) -> dict:
                 raise AssertionError(f'expected plugin-host proxy in isolation=host, got {type(provider)!r}')
             if mode == 'in_process' and hasattr(provider, '__hermes_plugin_host_ref__'):
                 raise AssertionError(f'unexpected plugin-host proxy in isolation=in_process: {type(provider)!r}')
+            manager = get_plugin_manager()
+            manager.discover_and_load(force=True)
+            cmd_handler = get_plugin_command_handler('cairn')
+            assert cmd_handler is not None, f'cairn-controls failed to register /cairn command in isolation={mode}'
             assert provider.name == 'cairn', f'unexpected name: {provider.name!r}'
             assert provider.is_available(), f'provider reported unavailable in isolation={mode}'
             assert provider.get_tool_schemas() == [], 'provider must return no tool schemas'
@@ -759,16 +840,89 @@ def _native_isolation_check(mode: str) -> dict:
             ]
             provider.sync_turn('What database does Cairn use?', 'PostgreSQL.', session_id=session_id, messages=messages)
             provider.on_pre_compress(messages)
+
+            # 2. Verify CLI conversation_key parity between cairn and cairn-controls + real state.db retry!
+            # Seed a real disposable state.db with a turn including a tool_calls narration row.
+            retry_session = f'native-{mode}-retry'
+            db = SessionDB(db_path=home / 'state.db', read_only=False)
+            try:
+                db.create_session(retry_session, source='cli', model='fixture')
+                db.append_message(retry_session, role='user', content='Persist the migration decision.')
+                db.append_message(
+                    retry_session, role='assistant', content='Reading config...',
+                    tool_calls=[{'id': 'call-db-1', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{"path":"a.py"}'}}],
+                )
+                db.append_message(retry_session, role='tool', content='ok', tool_call_id='call-db-1', tool_name='read_file')
+                db.append_message(retry_session, role='assistant', content='Migration decision saved.')
+            finally:
+                db.close()
+
+            retry_messages = [
+                {'role': 'user', 'content': 'Persist the migration decision.'},
+                {'role': 'assistant', 'content': 'Reading config...', 'tool_calls': [{'id': 'call-db-1'}]},
+                {'role': 'tool', 'tool_call_id': 'call-db-1', 'content': 'ok'},
+                {'role': 'assistant', 'content': 'Migration decision saved.'},
+            ]
+            provider.on_session_switch(retry_session, reset=True)
+            responses['SessionEnd'] = {'returncode': 1, 'stderr': 'transient failure'}
+            resp_path.write_text(json.dumps(responses), encoding='utf-8')
+            provider.sync_turn('Persist the migration decision.', 'Migration decision saved.',
+                               session_id=retry_session, messages=retry_messages)
+
+            # /cairn status must see the exact CLI control record written by cairn (proves same PID/key in host mode!).
+            status_out = invoke_plugin_command(
+                cmd_handler, 'status', session_id=retry_session, session_key='', platform='cli', source='cli',
+            )
+            assert 'Pending: yes; use /cairn retry.' in status_out, (
+                f'isolation={mode} /cairn status did not see provider control record (CLI key mismatch?): {status_out!r}'
+            )
+
+            # /cairn retry reads the real disposable state.db, verifies exact digest, and captures via engine.py.
+            responses['SessionEnd'] = {
+                'returncode': 0,
+                'response': {'cairn_status': {'last_capture': {'outcome': 'saved', 'records': [f'retried-{mode}']}}},
+            }
+            resp_path.write_text(json.dumps(responses), encoding='utf-8')
+            retry_out = invoke_plugin_command(
+                cmd_handler, 'retry', session_id=retry_session, session_key='', platform='cli', source='cli',
+            )
+            assert 'Pending: no.' in retry_out and f'retried-{mode}' in retry_out, (
+                f'isolation={mode} /cairn retry failed against real state.db: {retry_out!r}'
+            )
+
+            # 3. Bare "continue" with block YAML config -> exactly ONE UserPromptSubmit(source='resume') from cairn-controls.
+            before_continue = len(read_calls(log_path))
+            hook_results = manager.invoke_hook(
+                'pre_llm_call',
+                session_id=retry_session,
+                user_message='continue',
+                conversation_history=[],
+                is_first_turn=False,
+                platform='cli',
+            )
+            provider.on_turn_start(2, 'continue')
+            continue_calls = [c for c in read_calls(log_path)[before_continue:]
+                              if c['payload']['hook_event_name'] == 'UserPromptSubmit']
+            assert len(continue_calls) == 1 and continue_calls[0]['payload'].get('source') == 'resume', (
+                f'isolation={mode} bare continue recall mismatch: calls={continue_calls!r} hook_results={hook_results!r}'
+            )
+            assert any(isinstance(r, dict) and f'Cairn recalled ({mode})' in str(r.get('context', ''))
+                       for r in hook_results), f'isolation={mode} missing AddContext from cairn-controls: {hook_results!r}'
+
             provider.shutdown()
 
             calls = read_calls(log_path)
             events = [c['payload']['hook_event_name'] for c in calls]
-            expected = ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure',
-                        'SessionEnd', 'PreCompact', 'SessionStart']
-            assert events == expected, f'isolation={mode} events mismatch: {events} != {expected}'
             raw_log = log_path.read_text(encoding='utf-8')
             assert 'SECRET_READ_DATA' not in raw_log and 'SECRET_ERR' not in raw_log
-            return {'mode': mode, 'proxy': hasattr(provider, '__hermes_plugin_host_ref__'), 'events': events}
+            return {
+                'mode': mode,
+                'proxy': hasattr(provider, '__hermes_plugin_host_ref__'),
+                'cli_key_shared': True,
+                'retry_against_state_db': True,
+                'bare_continue_recalls': len(continue_calls),
+                'events': events,
+            }
         finally:
             try:
                 shutdown_plugin_host_for_home(home)

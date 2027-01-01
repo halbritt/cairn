@@ -38,27 +38,49 @@ logger = logging.getLogger(__name__)
 plugin = Plugin()
 
 
+def _parse_yaml_mapping(text: str) -> dict[str, Any] | None:
+    """Parse Hermes config.yaml (JSON, ruamel.yaml as shipped in Hermes, or PyYAML)."""
+    try:
+        loaded = json.loads(text)
+    except ValueError:
+        loaded = None
+    if loaded is None:
+        try:
+            from ruamel.yaml import YAML
+
+            loaded = YAML(typ='safe').load(text)
+        except ImportError:
+            try:
+                import yaml
+
+                loaded = yaml.safe_load(text)
+            except ImportError:
+                return None
+        except Exception:
+            return None
+    return loaded if isinstance(loaded, dict) else None
+
+
 def _cairn_provider_selected(home: Path) -> bool:
-    """True unless config.yaml explicitly selects another memory provider or none."""
+    """True unless config.yaml explicitly selects another memory provider or none.
+
+    SDK gap: hermes_sdk services.backends.selected('memory') and
+    services.has_provider('memory', 'cairn') do not yet support the memory family,
+    so cairn-controls reads profile_home/config.yaml directly.
+    """
     cfg_file = home / 'config.yaml'
     if not cfg_file.is_file():
         return True
     try:
-        text = cfg_file.read_text(encoding='utf-8')
-        try:
-            loaded = json.loads(text)
-        except ValueError:
-            import yaml
-
-            loaded = yaml.safe_load(text)
-        if not isinstance(loaded, dict):
-            return False
-        memory = loaded.get('memory')
-        if not isinstance(memory, dict):
-            return False
-        return memory.get('provider') == 'cairn'
-    except (OSError, ValueError, ImportError):
+        loaded = _parse_yaml_mapping(cfg_file.read_text(encoding='utf-8'))
+    except OSError:
         return False
+    if not isinstance(loaded, dict):
+        return False
+    memory = loaded.get('memory')
+    if not isinstance(memory, dict):
+        return False
+    return memory.get('provider') == 'cairn'
 
 
 def _load_lifecycle_config(home: Path) -> dict[str, Any] | None:
@@ -126,15 +148,21 @@ def _invoke_lifecycle(
 def _read_session_history(home: Path, session_id: str) -> list[dict[str, Any]]:
     """Read active session rows for exact dialogue_digest verification.
 
-    Private Hermes import (SDK gap): hermes_sdk.services.SessionReader.transcript()
+    Private Hermes import (SDK gap; hermes_state is deprecated and scheduled for
+    removal in Hermes v1.3.0): hermes_sdk.services.SessionReader.transcript()
     returns SessionMessage without tool_calls or raw content blocks, so exact
     dialogue_digest verification cannot exclude tool-calling assistant narration via SDK.
     """
     from hermes_state import SessionDB
 
-    db = SessionDB(db_path=home, read_only=True)
+    try:
+        db = SessionDB(db_path=home, read_only=True)
+    except Exception as exc:
+        raise OSError('Cairn session history unavailable') from exc
     try:
         return db.get_messages(session_id, limit=64, latest=True)
+    except Exception as exc:
+        raise OSError('Cairn session history unavailable') from exc
     finally:
         db.close()
 

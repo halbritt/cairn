@@ -156,11 +156,15 @@ class HermesBoundaryTests(unittest.TestCase):
     def test_owner_turn_delivery_is_once_and_refreshes_next_turn(self):
         calls = []
 
-        def invoke(event, **fields):
-            calls.append((event, fields))
-            return dict(hookSpecificOutput=dict(additionalContext=f'version-{len(calls)}'))
+        def run(command, payload, timeout=0):
+            calls.append((payload['hook_event_name'], dict(payload)))
+            return types.SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(dict(hookSpecificOutput=dict(additionalContext=f'version-{len(calls)}'))),
+                stderr='',
+            )
 
-        with patch.object(self.provider, 'invoke', side_effect=invoke):
+        with patch.object(provider_mod, 'run_engine', side_effect=run):
             for turn in (1, 1, 2):
                 self.provider.on_turn_start(turn, 'resume')
         self.assertEqual(len(calls), 3)

@@ -16,6 +16,7 @@ from .controls import dialogue_digest
 CONTEXT_BYTES = 12000
 TEXT_BYTES = 24000
 ENGINE_TIMEOUT = 150
+PREFETCH_RERUN_TIMEOUT = 7
 SELECTED_TIMEOUTS = {
     'SessionStart': 13,
     'UserPromptSubmit': 13,
@@ -579,9 +580,10 @@ def save_setup_config(
 
     if any(ch.isspace() for ch in model):
         raise ValueError('Cairn setup field model must not contain whitespace')
-    if '/' not in token_file and not Path(token_file).is_file():
+    if not Path(token_file).is_file():
         raise ValueError(
-            'token_file must be a path to an existing Cairn profile token file, never a raw token value'
+            'token_file must be an existing regular file path to a Cairn profile token file, '
+            'never a raw token value'
         )
 
     engine_path = home / 'cairn/engine.json'
@@ -629,6 +631,7 @@ __all__ = [
     'CONTEXT_BYTES',
     'ENGINE_TIMEOUT',
     'HERMES_MEMORY_EVENTS',
+    'PREFETCH_RERUN_TIMEOUT',
     'SELECTED_TIMEOUTS',
     'TEXT_BYTES',
     'bounded_dialogue',
