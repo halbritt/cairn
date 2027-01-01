@@ -249,20 +249,44 @@ class CairnProvider(MemoryProvider):
         turn_matches: list[tuple[int, _TurnContext]] = []
 
         # 1. Primary signal: turn_number matched against transcript user-turn position,
-        # with prompt text as a sanity check (handles an interrupted turn dropped from
-        # messages before admission without breaking rewritten/image/skill prompts).
+        # with prompt text as a sanity check (handles merged/dropped interrupted turns
+        # without breaking rewritten/image/skill prompts, and fails closed when a later
+        # candidate with a different routing_key also matches the prompt).
         if user_count is not None and offset is not None:
             expected_turn = user_count + offset
             turn_matches = [(idx, tc) for idx, tc in candidates if tc.turn_number == expected_turn]
             if len(turn_matches) == 1:
                 idx, matched = turn_matches[0]
-                if not self._prompt_matches(matched.prompt, user_content, last_user):
+                pos = next(k for k, (i, _) in enumerate(candidates) if i == idx)
+                merged_target = None
+                if last_user and last_user != matched.prompt:
+                    combined = matched.prompt
+                    for cand_idx, cand in candidates[pos + 1:]:
+                        if not cand.prompt:
+                            break
+                        combined = (combined + '\n\n' + cand.prompt) if combined else cand.prompt
+                        if last_user == combined or last_user.strip() == combined.strip():
+                            merged_target = (cand_idx, cand)
+                            break
+                if merged_target is not None:
+                    idx, matched = merged_target
+                elif self._prompt_matches(matched.prompt, user_content, last_user):
+                    later_conflict = [
+                        (i, c) for i, c in candidates[pos + 1:]
+                        if c.routing_key() != matched.routing_key()
+                        and self._prompt_matches(c.prompt, user_content, last_user)
+                    ]
+                    if later_conflict:
+                        return None, True
+                else:
                     later_exact = [
-                        (i, c) for i, c in candidates
-                        if i > idx and self._prompt_matches(c.prompt, user_content, last_user)
+                        (i, c) for i, c in candidates[pos + 1:]
+                        if self._prompt_matches(c.prompt, user_content, last_user)
                     ]
                     if len(later_exact) == 1:
                         idx, matched = later_exact[0]
+                    elif len(later_exact) > 1 and len({c.routing_key() for _, c in later_exact}) > 1:
+                        return None, True
                 if consume:
                     self._consume_turn_context(idx, session_id, prune_earlier=True)
                 if matched.turn_number is not None:

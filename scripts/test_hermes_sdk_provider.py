@@ -1530,8 +1530,13 @@ class CairnSDKProviderTests(unittest.TestCase):
         self.assertEqual(end_m1[0]['workstream'], 'alpha')
 
         # Case M (direction 2 — queued turn 1 with IDENTICAL prompt as turn 2 started in B):
-        # Turn 1 syncs with 1 user row -> A; turn 2 syncs with 2 user rows -> B.
-        p_m2 = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-m2', cwd=str(proj_a))
+        # Indistinguishable from a dropped interrupt (Case N), so turn 1 fails closed with
+        # a warning/ambiguous_turn status; turn 2 then matches uniquely (user_count=2) -> B.
+        warnings_m2 = []
+        p_m2 = self._make_provider(
+            's1', platform='telegram', gateway_session_key='g-case-m2', cwd=str(proj_a),
+            warning_callback=warnings_m2.append,
+        )
         key_m2 = CONTROLS_MOD.conversation_key('gateway', 'g-case-m2')
         CONTROLS_MOD.set_context(self.home, key_m2, [str(proj_a), 'alpha'])
         p_m2.on_turn_start(1, 'same prompt')
@@ -1539,11 +1544,91 @@ class CairnSDKProviderTests(unittest.TestCase):
         p_m2.on_turn_start(2, 'same prompt')
         before_m2 = len(read_calls(self.log_path))
         p_m2.sync_turn('same prompt', 'r1', session_id='s1', messages=m('same prompt', 'r1'))
+        self.assertEqual(len(read_calls(self.log_path)), before_m2)
+        self.assertTrue(any('could not determine' in w for w in warnings_m2))
+        self.assertEqual(CONTROLS_MOD.read_control(self.home, key_m2)['last_capture']['outcome'], 'ambiguous_turn')
         p_m2.sync_turn('same prompt', 'r2', session_id='s1', messages=m('same prompt', 'r1') + m('same prompt', 'r2'))
         end_m2 = [c['payload'] for c in read_calls(self.log_path)[before_m2:] if c['payload']['hook_event_name'] == 'SessionEnd']
-        self.assertEqual(len(end_m2), 2)
-        self.assertEqual(end_m2[0]['project_path'], str(proj_a.resolve()))
-        self.assertEqual(end_m2[1]['project_path'], str(proj_b.resolve()))
+        self.assertEqual(len(end_m2), 1)
+        self.assertEqual(end_m2[0]['project_path'], str(proj_b.resolve()))
+        self.assertEqual(end_m2[0]['workstream'], 'beta')
+
+    def test_cases_n_o_p_merged_and_dropped_interrupts_and_offset_recovery(self):
+        proj_a = self.root / 'proj-a-nop'
+        proj_b = self.root / 'proj-b-nop'
+        proj_a.mkdir(mode=0o700)
+        proj_b.mkdir(mode=0o700)
+        m = lambda u, r: [{'role': 'user', 'content': u}, {'role': 'assistant', 'content': r}]
+        q = 'fix the login bug'
+
+        # Case N: interrupted message dropped, same prompt in B -> fails closed (Rule 2),
+        # then two ordinary turns in B recover offset and both save to B.
+        warnings_n = []
+        p_n = self._make_provider(
+            's1', platform='telegram', gateway_session_key='g-case-n', cwd=str(proj_a),
+            warning_callback=warnings_n.append,
+        )
+        key_n = CONTROLS_MOD.conversation_key('gateway', 'g-case-n')
+        CONTROLS_MOD.set_context(self.home, key_n, [str(proj_a), 'alpha'])
+        p_n.on_turn_start(1, q)
+        CONTROLS_MOD.set_context(self.home, key_n, [str(proj_b), 'beta'])
+        p_n.on_turn_start(2, q)
+        before_n = len(read_calls(self.log_path))
+        p_n.sync_turn(q, 'done', session_id='s1', messages=m(q, 'done'))
+        self.assertEqual(len(read_calls(self.log_path)), before_n)
+        self.assertTrue(any('could not determine' in w for w in warnings_n))
+        self.assertEqual(CONTROLS_MOD.read_control(self.home, key_n)['last_capture']['outcome'], 'ambiguous_turn')
+
+        # Recovery after N: two ordinary turns in B must both save to B (offset recalibrates to 1).
+        hist_n = m(q, 'done')
+        for turn_no, text in ((3, 'ordinary turn three'), (4, 'ordinary turn four')):
+            p_n.on_turn_start(turn_no, text)
+            hist_n = hist_n + m(text, f'reply {turn_no}')
+            b_idx = len(read_calls(self.log_path))
+            p_n.sync_turn(text, f'reply {turn_no}', session_id='s1', messages=hist_n)
+            saved = [c['payload'] for c in read_calls(self.log_path)[b_idx:] if c['payload']['hook_event_name'] == 'SessionEnd']
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(saved[0]['project_path'], str(proj_b.resolve()))
+            self.assertEqual(saved[0]['workstream'], 'beta')
+
+        # Case O: interrupted message merged with same prompt (q + "\n\n" + q) -> resolves to turn 2 (B)
+        # and calibrates offset so the next two ordinary turns in B also save to B.
+        p_o = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-o', cwd=str(proj_a))
+        key_o = CONTROLS_MOD.conversation_key('gateway', 'g-case-o')
+        CONTROLS_MOD.set_context(self.home, key_o, [str(proj_a), 'alpha'])
+        p_o.on_turn_start(1, q)
+        CONTROLS_MOD.set_context(self.home, key_o, [str(proj_b), 'beta'])
+        p_o.on_turn_start(2, q)
+        before_o = len(read_calls(self.log_path))
+        hist_o = m(q + '\n\n' + q, 'done')
+        p_o.sync_turn(q, 'done', session_id='s1', messages=hist_o)
+        end_o = [c['payload'] for c in read_calls(self.log_path)[before_o:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_o), 1)
+        self.assertEqual(end_o[0]['project_path'], str(proj_b.resolve()))
+        self.assertEqual(end_o[0]['workstream'], 'beta')
+        for turn_no, text in ((3, 'follow-up three'), (4, 'follow-up four')):
+            p_o.on_turn_start(turn_no, text)
+            hist_o = hist_o + m(text, f'reply {turn_no}')
+            b_idx = len(read_calls(self.log_path))
+            p_o.sync_turn(text, f'reply {turn_no}', session_id='s1', messages=hist_o)
+            saved = [c['payload'] for c in read_calls(self.log_path)[b_idx:] if c['payload']['hook_event_name'] == 'SessionEnd']
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(saved[0]['project_path'], str(proj_b.resolve()))
+            self.assertEqual(saved[0]['workstream'], 'beta')
+
+        # Case P: interrupted message merged with a different prompt ("one\n\ntwo") -> saved to B.
+        p_p = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-p', cwd=str(proj_a))
+        key_p = CONTROLS_MOD.conversation_key('gateway', 'g-case-p')
+        CONTROLS_MOD.set_context(self.home, key_p, [str(proj_a), 'alpha'])
+        p_p.on_turn_start(1, 'one')
+        CONTROLS_MOD.set_context(self.home, key_p, [str(proj_b), 'beta'])
+        p_p.on_turn_start(2, 'two')
+        before_p = len(read_calls(self.log_path))
+        p_p.sync_turn('two', 'done', session_id='s1', messages=m('one\n\ntwo', 'done'))
+        end_p = [c['payload'] for c in read_calls(self.log_path)[before_p:] if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(len(end_p), 1)
+        self.assertEqual(end_p[0]['project_path'], str(proj_b.resolve()))
+        self.assertEqual(end_p[0]['workstream'], 'beta')
 
     def test_ambiguous_turn_fails_closed_while_ordinary_flows_never_trigger_ambiguity(self):
         proj_a = self.root / 'proj-a-amb'
@@ -1927,6 +2012,7 @@ def _native_turn_matching_check() -> None:
         _SINGLE_SKILL_MARKER,
         _SKILL_INVOCATION_PREFIX,
         extract_user_instruction_from_skill_message,
+        repair_message_sequence,
     )
 
     image_msg = [
@@ -2006,6 +2092,43 @@ def _native_turn_matching_check() -> None:
                 )
                 assert end_calls[0]['workstream'] == 'alpha'
                 provider.shutdown()
+
+            # Case O with Hermes's real repair_message_sequence merging consecutive user messages:
+            # turn 1 interrupted in projA without assistant row -> /cairn context projB -> same prompt
+            # resent in turn 2 -> repair_message_sequence merges [user, user] into one row -> must
+            # resolve to projB (and never projA), and two subsequent ordinary turns in B must save to B.
+            sid_o = 'native-tm-case-o'
+            gkey_o = 'g-tm-case-o'
+            key_o = CONTROLS_MOD.conversation_key('gateway', gkey_o)
+            CONTROLS_MOD.set_context(home, key_o, [str(proj_a), 'alpha'])
+            provider_o = PROVIDER_MOD.CairnProvider()
+            mm_o = MemoryManager()
+            mm_o.add_provider(provider_o)
+            mm_o.initialize_all(sid_o, hermes_home=str(home), platform='telegram', gateway_session_key=gkey_o, cwd=str(proj_a))
+            q = 'fix the login bug'
+            mm_o.on_turn_start(1, q)
+            CONTROLS_MOD.set_context(home, key_o, [str(proj_b), 'beta'])
+            mm_o.on_turn_start(2, q)
+            live_msgs = [{'role': 'user', 'content': q}, {'role': 'user', 'content': q}]
+            repairs = repair_message_sequence(None, live_msgs)
+            assert repairs >= 1 and len(live_msgs) == 1, f'expected real merge, got repairs={repairs} msgs={live_msgs!r}'
+            live_msgs.append({'role': 'assistant', 'content': 'done'})
+            before_o = len(read_calls(log_path))
+            mm_o.sync_all(q, 'done', session_id=sid_o, messages=live_msgs)
+            mm_o.flush_pending(10)
+            end_o = [c['payload'] for c in read_calls(log_path)[before_o:] if c['payload']['hook_event_name'] == 'SessionEnd']
+            assert len(end_o) == 1 and end_o[0]['project_path'] == str(proj_b.resolve()), f'Case O native mismatch: {end_o!r}'
+            for turn_no, text in ((3, 'post-O turn three'), (4, 'post-O turn four')):
+                mm_o.on_turn_start(turn_no, text)
+                live_msgs = [*live_msgs, {'role': 'user', 'content': text}, {'role': 'assistant', 'content': f'ok {turn_no}'}]
+                b_idx = len(read_calls(log_path))
+                mm_o.sync_all(text, f'ok {turn_no}', session_id=sid_o, messages=live_msgs)
+                mm_o.flush_pending(10)
+                saved = [c['payload'] for c in read_calls(log_path)[b_idx:] if c['payload']['hook_event_name'] == 'SessionEnd']
+                assert len(saved) == 1 and saved[0]['project_path'] == str(proj_b.resolve()), (
+                    f'Case O recovery turn {turn_no} mismatch: {saved!r}'
+                )
+            provider_o.shutdown()
         finally:
             reset_hermes_home_override(token)
             for k, v in old_env.items():
