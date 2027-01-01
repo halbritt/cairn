@@ -15,14 +15,23 @@ without duplicate tool collisions or append-only drift.
 
 ### Option 1: Cairn installer (recommended)
 
+Install into a Hermes profile using a named Cairn profile and collection (pass
+both `--profile` and `--collection` together, or omit both to reuse an existing
+Cairn connection in the Hermes profile):
+
 ```bash
-cairn plugin install --harness hermes --profile <profile>
+cairn plugin install hermes --profile PROFILE_NAME --collection COLLECTION_NAME
 ```
 
-or the legacy script:
+After installing, enable the Hermes plugins (`hermes plugins enable cairn-skill`
+and `hermes plugins enable cairn-controls`, plus `cairn-coordination` for
+messaging profiles), set `memory.provider: cairn` in `config.yaml`, and run
+`cairn plugin switch hermes` when switching over an existing legacy installation.
+
+Alternatively, use the legacy Python installer script:
 
 ```bash
-python3 scripts/install-hermes-integration.py --hermes-home ~/.hermes --native-config <native.json>
+python3 scripts/install-hermes-integration.py --hermes-home ~/.hermes --native-config NATIVE_CONFIG_PATH
 ```
 
 ### Option 2: Hermes memory setup
@@ -40,8 +49,10 @@ the collection name, and the local selector executable.
 ### Companion plugins (optional)
 
 - `cairn-controls` (`integrations/hermes/commands.py`): adds `/cairn status`,
-  `/cairn context`, `/cairn retry`, `/cairn discard`, and resume recall for
-  bare `continue` prompts skipped by Hermes's trivial-prompt prefetch gate.
+  `/cairn context`, `/cairn retry`, `/cairn discard`, live per-session working
+  directory tracking (for `.cairn-no-memory` opt-out and gateway chats),
+  pre-compaction retry on messaging `/compress`, and resume recall for bare
+  `continue` prompts skipped by Hermes's trivial-prompt prefetch gate.
 - `cairn-coordination` (`integrations/hermes/coordination.py`): optional
   session presence and inbox wake delivery for messaging profiles.
 
@@ -63,15 +74,24 @@ the collection name, and the local selector executable.
   token file passed to `cairn-lifecycle`.
 - **Network:** Makes no direct network requests. Any network traffic is owned
   solely by the configured `cairn-lifecycle` / selector executables.
-- **Data boundaries:** Never inspects `api_content` sidecars, never sends raw
-  tool output to the engine or logs, excludes Hermes compaction summaries, and
-  skips non-primary contexts (`subagent`, `cron`, `flush`, `auxiliary`) as well
-  as profiles/directories with `CAIRN_LIFECYCLE_DISABLED=1`,
+- **Data boundaries:** Never inspects `api_content` sidecars, excludes Hermes
+  and Cairn injected recall parts on multimodal turns, never sends raw tool
+  output to the engine or logs, excludes Hermes compaction summaries, and skips
+  non-primary contexts (`subagent`, `cron`, `flush`, `auxiliary`) as well as
+  profiles/directories with `CAIRN_LIFECYCLE_DISABLED=1`,
   `CAIRN_LIFECYCLE_CHILD=1`, or `.cairn-no-memory`.
+- **Live working directory limitation (privacy note):** Hermes only passes
+  `cwd` to `MemoryProvider.initialize()` on some surfaces and never updates it
+  mid-session. Without `cairn-controls` enabled, the memory provider cannot
+  detect a mid-session directory change into a `.cairn-no-memory` folder, and a
+  gateway chat with no initial `cwd` may fall back to the process directory.
+  Enable `cairn-controls` to keep live per-session working directory tracking
+  active across recall and capture.
 - **Hermes SDK recall persistence (`api_content`):** Under `hermes_sdk`, recall
   returned from `MemoryProvider.prefetch()` (and resume recall returned from
   `cairn-controls`'s `turn.before_start` hook) is persisted by Hermes in the
-  turn's user row `api_content` sidecar and replayed on later requests for that
-  turn, whereas the legacy `llm_request` middleware injected context per
-  request without storing it. Cairn capture continues to ignore `api_content`
-  so recalled notes are never re-captured as user dialogue.
+  turn's user row `api_content` sidecar (or appended as a fenced text part on
+  multimodal turns) and replayed on later requests for that turn, whereas the
+  legacy `llm_request` middleware injected context per request without storing
+  it. Cairn capture ignores `api_content` and excludes injected recall parts on
+  multimodal turns so recalled notes are never re-captured as user dialogue.

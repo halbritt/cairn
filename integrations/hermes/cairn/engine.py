@@ -145,6 +145,42 @@ _SUMMARY_PREFIXES = (
 _STEER_MARKER_LEAD = '[OUT-OF-BAND USER MESSAGE'
 _SAFE_ERROR_TYPE_RE = re.compile(r'^[A-Za-z0-9_.:-]{1,64}$')
 _OBSERVED_FILE_TOOLS = frozenset(('read_file', 'write_file', 'patch'))
+CAIRN_CONTEXT_OPEN = '<cairn-recall-context>'
+CAIRN_CONTEXT_CLOSE = '</cairn-recall-context>'
+_HERMES_MEMORY_CONTEXT_FENCE_RE = re.compile(
+    r'<memory-context>\n\[System note:\s*The following is recalled memory context,\s*'
+    r'NOT new user input\.[^\]]*\]\n\n[\s\S]*?\n</memory-context>',
+    re.IGNORECASE,
+)
+_CAIRN_RECALL_CONTEXT_FENCE_RE = re.compile(
+    re.escape(CAIRN_CONTEXT_OPEN) + r'\n[\s\S]*?\n' + re.escape(CAIRN_CONTEXT_CLOSE)
+)
+
+
+def wrap_controls_context(text: str) -> str:
+    """Wrap cairn-controls AddContext recall in an explicit marker that dialogue() excludes."""
+    return f'{CAIRN_CONTEXT_OPEN}\n{text}\n{CAIRN_CONTEXT_CLOSE}'
+
+
+def _strip_injected_multimodal_context(text: str) -> str:
+    """Exclude Hermes/Cairn injected recall blocks from a multimodal text part.
+
+    Preserves user-typed text, including messages that merely mention
+    <memory-context> or <cairn-recall-context> tags.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return ''
+    without_cairn = _CAIRN_RECALL_CONTEXT_FENCE_RE.sub('', stripped)
+    without_both = _HERMES_MEMORY_CONTEXT_FENCE_RE.sub('', without_cairn)
+    if not without_both.strip():
+        return ''
+    # If Hermes combined another plugin's text + a trailing <memory-context> or
+    # <cairn-recall-context> block in one appended part, only drop the exact
+    # fenced blocks and preserve any remaining text intact.
+    if without_both != stripped:
+        return without_both.strip()
+    return text
 
 
 def _part_text(item: Any) -> str | None:
@@ -232,10 +268,13 @@ def dialogue(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
             continue
         content = message.get('content')
         if isinstance(content, list):
-            content = '\n'.join(
-                b['text'] for b in content
-                if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str)
-            )
+            parts = []
+            for b in content:
+                if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str):
+                    cleaned = _strip_injected_multimodal_context(b['text'])
+                    if cleaned and cleaned.strip():
+                        parts.append(cleaned)
+            content = '\n'.join(parts)
         if isinstance(content, str) and content.strip():
             result.append(dict(role=message['role'], text=content))
     return bounded_dialogue(result)
@@ -627,6 +666,8 @@ def save_setup_config(
 
 
 __all__ = [
+    'CAIRN_CONTEXT_CLOSE',
+    'CAIRN_CONTEXT_OPEN',
     'COMPRESSED_SUMMARY_METADATA_KEY',
     'CONTEXT_BYTES',
     'ENGINE_TIMEOUT',
@@ -650,5 +691,6 @@ __all__ = [
     'run_engine',
     'save_setup_config',
     'selected_dialogue',
+    'wrap_controls_context',
     'write_json_atomic_0600',
 ]

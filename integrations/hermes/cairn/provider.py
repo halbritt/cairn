@@ -56,6 +56,7 @@ class CairnProvider(MemoryProvider):
         self.gateway_session_key = ''
         self.control_key = ''
         self._cwd = ''
+        self._recorded_cwds: dict[str, str] = {}
         self.enabled = False
         self._closed = False
         self.compaction_attempted = False
@@ -92,7 +93,7 @@ class CairnProvider(MemoryProvider):
     def unavailable_reason(self) -> str:
         return (
             "Cairn lifecycle configuration not found; run 'hermes memory setup cairn' "
-            "or 'cairn plugin install --harness hermes'."
+            "or 'cairn plugin install hermes'."
         )
 
     def initialize(self, session_id: str, **kwargs: Any) -> None:
@@ -186,6 +187,11 @@ class CairnProvider(MemoryProvider):
         record = read_control(self.home, self.control_key)
         self.binding = record.get('binding')
         self.turn_capture = record.get('turn_capture', False)
+        raw_cwds = record.get('session_cwds')
+        self._recorded_cwds = (
+            {k: v for k, v in raw_cwds.items() if isinstance(k, str) and isinstance(v, str) and v}
+            if isinstance(raw_cwds, dict) else {}
+        )
 
     def selected_dialogue(self, messages: list[dict[str, Any]]) -> list[dict[str, str]]:
         return selected_dialogue(messages, turn_capture=self.turn_capture)
@@ -212,11 +218,13 @@ class CairnProvider(MemoryProvider):
             pending_digest=dialogue_digest(digest_source),
         )
 
-    def cwd(self) -> str:
-        return self._cwd or os.environ.get('TERMINAL_CWD') or os.getcwd()
+    def cwd(self, session_id: str | None = None) -> str:
+        sid = session_id if session_id is not None else self.session_id
+        recorded = self._recorded_cwds.get(sid) if sid else ''
+        return recorded or self._cwd or os.environ.get('TERMINAL_CWD') or os.getcwd()
 
-    def active(self) -> bool:
-        return is_memory_active(self.cwd(), self.binding, enabled=self.enabled and not self._closed)
+    def active(self, session_id: str | None = None) -> bool:
+        return is_memory_active(self.cwd(session_id), self.binding, enabled=self.enabled and not self._closed)
 
     def discard_dialogue(self, disabled: bool = True) -> None:
         self._turn_generation += 1
@@ -243,12 +251,13 @@ class CairnProvider(MemoryProvider):
         timeout_cap: int | None = None,
         fields: dict[str, Any],
     ) -> tuple[list[str], dict[str, Any], int] | None:
-        if not self.active():
+        self.load_context()
+        target_session = session_id if session_id is not None else self.session_id
+        if not self.active(target_session):
             return None
         if isinstance(self.config, dict) and self.config.get('id') and event not in self.config.get('commands', {}):
             return None
-        target_session = session_id if session_id is not None else self.session_id
-        payload: dict[str, Any] = dict(hook_event_name=event, session_id=target_session, cwd=self.cwd())
+        payload: dict[str, Any] = dict(hook_event_name=event, session_id=target_session, cwd=self.cwd(target_session))
         payload.update(fields)
         if self.binding:
             payload.update(self.binding)
@@ -411,7 +420,9 @@ class CairnProvider(MemoryProvider):
         rerun_gen = 0
         with self.lock:
             self._last_recall_status = None
-            if self._closed or not self.active():
+            self.load_context()
+            effective_session = session_id or self.session_id
+            if self._closed or not self.active(effective_session):
                 self.context = ''
                 self._pending_recall_count = 0
                 self._turn_active = False
@@ -495,7 +506,7 @@ class CairnProvider(MemoryProvider):
             if not is_current and target_session not in self.session_ids:
                 return
             self.load_context()
-            if not self.active():
+            if not self.active(target_session):
                 if is_current:
                     self.discard_dialogue()
                 return

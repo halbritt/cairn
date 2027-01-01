@@ -1,6 +1,8 @@
 name: cairn-controls
 version: "1.0.0"
-description: Cairn conversation context, status, retry, and bare-continue resume recall
+description: Cairn conversation context, status, retry, live cwd tracking, and bare-continue resume recall
 requires_hermes: ">=1.1.0"
 provides_hooks:
+  - post_llm_call
+  - pre_command
   - pre_llm_call

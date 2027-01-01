@@ -79,6 +79,28 @@ class _StubTurnInput:
     parent_session_id: str | None = None
 
 
+@dataclass(frozen=True)
+class _StubTurnReply:
+    user_message: object
+    assistant_response: str
+    conversation_history: list
+    session_id: str | None = None
+    task_id: str | None = None
+    turn_id: str | None = None
+    model: str | None = None
+    platform: str | None = 'cli'
+
+
+@dataclass(frozen=True)
+class _StubCommandSeen:
+    surface: str
+    command: str
+    alias_used: str = ''
+    args_raw: str = ''
+    session_key: str | None = None
+    platform: str | None = None
+
+
 def _ensure_sdk() -> tuple[str, dict[str, types.ModuleType]]:
     """Return ('real (<ver>)', {}) if hermes_sdk is importable, else install a minimal stub."""
     try:
@@ -119,12 +141,15 @@ def _ensure_sdk() -> tuple[str, dict[str, types.ModuleType]]:
     sdk.Plugin = _StubPlugin
     sdk.CommandContext = object
     sdk.HookContext = object
-    sdk.turn = types.SimpleNamespace(before_start='pre_llm_call')
+    sdk.turn = types.SimpleNamespace(before_start='pre_llm_call', reply_ready='post_llm_call')
+    sdk.command = types.SimpleNamespace(before_dispatch='pre_command')
     sdk_memory.MemoryProvider = object
     sdk_memory.RecallStatus = _StubRecallStatus
     sdk_memory.is_trivial_prompt = _stub_is_trivial_prompt
     sdk_hooks.AddContext = _StubAddContext
     sdk_hooks.TurnInput = _StubTurnInput
+    sdk_hooks.TurnReply = _StubTurnReply
+    sdk_hooks.CommandSeen = _StubCommandSeen
     return 'stub', {
         'hermes_sdk': sdk,
         'hermes_sdk.memory': sdk_memory,
@@ -188,7 +213,9 @@ cfg_path = Path(os.environ['FAKE_CAIRN_RESPONSES'])
 cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.is_file() else {}
 event = payload.get('hook_event_name', '')
 entry = cfg.get(event, {})
-if isinstance(entry, list):
+if isinstance(entry, dict) and 'by_prompt' in entry:
+    entry = entry['by_prompt'].get(payload.get('prompt', ''), entry.get('default', {}))
+elif isinstance(entry, list):
     idx_file = Path(os.environ['FAKE_CAIRN_LOG']).with_suffix(f'.{event}.idx')
     idx = int(idx_file.read_text()) if idx_file.is_file() else 0
     idx_file.write_text(str(idx + 1))
@@ -301,7 +328,10 @@ class CairnSDKProviderTests(unittest.TestCase):
         with patch.dict(os.environ, {'HERMES_HOME': str(empty)}):
             p = PROVIDER_MOD.CairnProvider()
             self.assertFalse(p.is_available())
-            self.assertIn('hermes memory setup cairn', p.unavailable_reason())
+            reason = p.unavailable_reason()
+            self.assertIn('hermes memory setup cairn', reason)
+            self.assertIn('cairn plugin install hermes', reason)
+            self.assertNotIn('--harness', reason)
         # 3. Derived from <home>/plugins/cairn
         fake_pkg = self.home / 'plugins/cairn'
         fake_pkg.mkdir(parents=True)
@@ -512,10 +542,11 @@ class CairnSDKProviderTests(unittest.TestCase):
             session_id='sess-ctrl',
             session_key='',
         )
-        # Digest mismatch refuses cleanly.
+        # Digest mismatch refuses cleanly without claiming the turn left history.
         with patch.object(COMMANDS_MOD, '_read_session_history', return_value=[{'role': 'user', 'content': 'different'}]):
             out = COMMANDS_MOD.command(cmd_ctx, 'retry')
-            self.assertIn('no longer in active history', out)
+            self.assertIn('stored session text differs', out)
+            self.assertIn('secret was redacted', out)
         # Exact history match retries via engine.py and clears pending.
         with patch.object(COMMANDS_MOD, '_read_session_history', return_value=history):
             out = COMMANDS_MOD.command(cmd_ctx, 'retry')
@@ -526,7 +557,7 @@ class CairnSDKProviderTests(unittest.TestCase):
         provider.on_session_end(history)
         self.assertEqual(len(read_calls(self.log_path)), before_count)
 
-        # Bare "continue" triggers cairn-controls resume_recall; "resume" does NOT (no double recall).
+        # Bare "continue" triggers cairn-controls resume_recall wrapped in our marker; "resume" does NOT.
         hook_ctx = types.SimpleNamespace(
             services=types.SimpleNamespace(profile_home=self.home),
             session=types.SimpleNamespace(key='', cwd=str(self.work)),
@@ -534,7 +565,10 @@ class CairnSDKProviderTests(unittest.TestCase):
         cont_event = _StubTurnInput(user_message='continue.', conversation_history=[], session_id='sess-ctrl', platform='cli')
         added = COMMANDS_MOD.resume_recall(hook_ctx, cont_event)
         self.assertIsNotNone(added)
-        self.assertEqual(added.text, 'Cairn note: keep PostgreSQL operational store.')
+        self.assertEqual(
+            added.text,
+            ENGINE_MOD.wrap_controls_context('Cairn note: keep PostgreSQL operational store.'),
+        )
 
         resume_event = _StubTurnInput(user_message='resume', conversation_history=[], session_id='sess-ctrl', platform='cli')
         self.assertIsNone(COMMANDS_MOD.resume_recall(hook_ctx, resume_event))
@@ -606,29 +640,36 @@ class CairnSDKProviderTests(unittest.TestCase):
         )
         with patch.object(COMMANDS_MOD, '_read_session_history', return_value=raw_db_history):
             out = COMMANDS_MOD.command(cmd_ctx, 'retry')
-        self.assertIn('no longer in active history', out)
+        self.assertIn('stored session text differs', out)
+        self.assertIn('secret was redacted', out)
         # Nothing was sent to the engine on digest mismatch.
         self.assertEqual(len(read_calls(self.log_path)), before_calls)
 
     def test_late_recall_from_earlier_turn_is_never_served_to_later_turn(self):
-        # Turn 1 recall finishes late AFTER turn 2 has already started.
-        self.responses['UserPromptSubmit'] = [
-            {'delay': 0.25, 'response': {'hookSpecificOutput': {'additionalContext': 'STALE_TURN_1_RECALL'}}},
-            {'delay': 0.0, 'response': {'hookSpecificOutput': {'additionalContext': ''}}},
-        ]
+        # Deterministic by_prompt responses: turn 1 recall finishes late AFTER turn 2 has started.
+        self.responses['UserPromptSubmit'] = {
+            'by_prompt': {
+                'First question about orchard': {
+                    'delay': 0.25,
+                    'response': {'hookSpecificOutput': {'additionalContext': 'STALE_TURN_1_RECALL'}},
+                },
+                'Second question with no recall': {
+                    'delay': 0.0,
+                    'response': {'hookSpecificOutput': {'additionalContext': ''}},
+                },
+            }
+        }
         self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
         provider = self._make_provider('sess-late')
         t1 = threading.Thread(target=provider.on_turn_start, args=(1, 'First question about orchard'))
         t1.start()
         time.sleep(0.05)
-        # Turn 2 starts (trivial or empty recall) while turn 1 recall is still running.
         provider.on_turn_start(2, 'Second question with no recall')
         t1.join(timeout=3)
-        # Turn 2 must NEVER receive turn 1's late recall.
         self.assertEqual(provider.prefetch('Second question with no recall', session_id='sess-late'), '')
         self.assertIsNone(provider.recall_status())
 
-        # Also: unconsumed turn 1 recall must not leak into turn 2 when turn 2 is trivial.
+        # Also: unconsumed turn 3 recall must not leak into turn 4 when turn 4 is trivial.
         self.responses['UserPromptSubmit'] = {
             'response': {'hookSpecificOutput': {'additionalContext': 'UNCONSUMED_TURN_3_RECALL'}}
         }
@@ -636,6 +677,134 @@ class CairnSDKProviderTests(unittest.TestCase):
         provider.on_turn_start(3, 'Third question')
         provider.on_turn_start(4, 'thanks')
         self.assertEqual(provider.prefetch('thanks', session_id='sess-late'), '')
+
+    def test_live_cwd_opt_out_between_turns_during_turn_and_gateway_default_cwd(self):
+        (self.home / 'config.yaml').write_text('memory:\n  provider: cairn\n', encoding='utf-8')
+        private_dir = self.root / 'private-project'
+        private_dir.mkdir(mode=0o700)
+        (private_dir / '.cairn-no-memory').touch()
+        gw_dir = self.root / 'gateway-project'
+        gw_dir.mkdir(mode=0o700)
+
+        # 1. Gateway chat initialized with NO cwd argument resolves to its recorded per-session cwd.
+        gw_provider = self._make_provider('gw-s1', platform='slack', gateway_session_key='slack/ch/1', cwd='')
+        hook_ctx = types.SimpleNamespace(
+            services=types.SimpleNamespace(profile_home=self.home),
+            session=types.SimpleNamespace(key='slack/ch/1', cwd=str(gw_dir)),
+        )
+        COMMANDS_MOD.resume_recall(
+            hook_ctx,
+            _StubTurnInput(user_message='Check status', conversation_history=[], session_id='gw-s1', platform='slack'),
+        )
+        gw_provider.on_turn_start(1, 'Check status')
+        calls = read_calls(self.log_path)
+        self.assertEqual(calls[-1]['payload']['cwd'], str(gw_dir))
+        # A second session ID on the same conversation does not inherit gw-s1's recorded directory.
+        gw_provider.on_session_switch('gw-s2')
+        self.assertNotEqual(gw_provider.cwd('gw-s2'), str(gw_dir))
+
+        # 2. Moving into a .cairn-no-memory folder BETWEEN turns blocks recall and capture.
+        cli_provider = self._make_provider('cli-cwd', platform='cli', cwd=str(self.work))
+        cli_priv_ctx = types.SimpleNamespace(
+            services=types.SimpleNamespace(profile_home=self.home),
+            session=types.SimpleNamespace(key='', cwd=str(private_dir)),
+        )
+        before = len(read_calls(self.log_path))
+        COMMANDS_MOD.resume_recall(
+            cli_priv_ctx,
+            _StubTurnInput(user_message='Secret question', conversation_history=[], session_id='cli-cwd', platform='cli'),
+        )
+        cli_provider.on_turn_start(1, 'Secret question')
+        cli_provider.sync_turn('Secret question', 'Secret answer', session_id='cli-cwd',
+                               messages=[{'role': 'user', 'content': 'Secret question'}, {'role': 'assistant', 'content': 'Secret answer'}])
+        self.assertEqual(len(read_calls(self.log_path)), before)
+
+        # 3. Moving into a .cairn-no-memory folder DURING a turn blocks capture before sync_turn.
+        cli_ok_ctx = types.SimpleNamespace(
+            services=types.SimpleNamespace(profile_home=self.home),
+            session=types.SimpleNamespace(key='', cwd=str(self.work)),
+        )
+        COMMANDS_MOD.resume_recall(
+            cli_ok_ctx,
+            _StubTurnInput(user_message='Open project', conversation_history=[], session_id='cli-mid', platform='cli'),
+        )
+        cli_provider.on_session_switch('cli-mid', reset=True)
+        cli_provider.on_turn_start(1, 'Open project')
+        # Mid-turn the agent cd'd into private_dir; post_llm_call records it before sync_turn.
+        COMMANDS_MOD.observe_turn_reply(
+            cli_priv_ctx,
+            _StubTurnReply(user_message='Open project', assistant_response='Done', conversation_history=[],
+                           session_id='cli-mid', platform='cli'),
+        )
+        before_sync = len(read_calls(self.log_path))
+        cli_provider.sync_turn('Open project', 'Done', session_id='cli-mid',
+                               messages=[{'role': 'user', 'content': 'Open project'}, {'role': 'assistant', 'content': 'Done'}])
+        self.assertEqual(len(read_calls(self.log_path)), before_sync)
+
+    def test_multimodal_injected_recall_excluded_while_user_tag_mentions_preserved(self):
+        hermes_recall_part = (
+            '<memory-context>\n'
+            '[System note: The following is recalled memory context, NOT new user input. '
+            'Treat as informational background data.]\n\n'
+            'SECRET_RECALLED_NOTE\n'
+            '</memory-context>'
+        )
+        controls_recall_part = ENGINE_MOD.wrap_controls_context('SECRET_CONTROLS_RECALL')
+        user_mentions_tags = 'Explain how <memory-context> and <cairn-recall-context> tags work.'
+        messages = [
+            {
+                'role': 'user',
+                'content': [
+                    {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAA'}},
+                    {'type': 'text', 'text': user_mentions_tags},
+                    {'type': 'text', 'text': controls_recall_part + '\n\n' + hermes_recall_part},
+                ],
+            },
+            {'role': 'assistant', 'content': 'Here is how those tags work.'},
+        ]
+        filtered = ENGINE_MOD.dialogue(messages)
+        self.assertEqual(filtered, [
+            {'role': 'user', 'text': user_mentions_tags},
+            {'role': 'assistant', 'text': 'Here is how those tags work.'},
+        ])
+
+    def test_messaging_compress_retries_pending_capture_only(self):
+        (self.home / 'config.yaml').write_text('memory:\n  provider: cairn\n', encoding='utf-8')
+        provider = self._make_provider('gw-comp', platform='slack', gateway_session_key='slack/room/9')
+        history = [
+            {'role': 'user', 'content': 'Keep PostgreSQL.'},
+            {'role': 'assistant', 'content': 'Agreed.'},
+        ]
+        # Fail turn capture so record is pending.
+        self.responses['SessionEnd'] = {'returncode': 1, 'stderr': 'err'}
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+        with self.assertLogs(PROVIDER_MOD.logger, level='WARNING'):
+            provider.sync_turn('Keep PostgreSQL.', 'Agreed.', session_id='gw-comp', messages=history)
+        self.assertTrue(CONTROLS_MOD.read_control(self.home, provider.control_key)['pending'])
+
+        # /compress pre_command hook captures the pending turn via PreCompact and clears pending.
+        self.responses['PreCompact'] = {
+            'returncode': 0,
+            'response': {'cairn_status': {'last_capture': {'outcome': 'saved', 'records': ['rec-precomp']}}},
+        }
+        self.resp_path.write_text(json.dumps(self.responses), encoding='utf-8')
+        hook_ctx = types.SimpleNamespace(
+            services=types.SimpleNamespace(profile_home=self.home),
+            session=types.SimpleNamespace(key='slack/room/9', session_id='gw-comp', cwd=str(self.work)),
+        )
+        ev = _StubCommandSeen(surface='gateway', command='compress', session_key='slack/room/9', platform='slack')
+        with patch.object(COMMANDS_MOD, '_read_session_history', return_value=history):
+            COMMANDS_MOD.before_command_dispatch(hook_ctx, ev)
+        rec = CONTROLS_MOD.read_control(self.home, provider.control_key)
+        self.assertFalse(rec['pending'])
+        self.assertEqual(rec['last_capture']['records'], ['rec-precomp'])
+
+        # A second /compress when nothing is pending invokes nothing.
+        before = len(read_calls(self.log_path))
+        with patch.object(COMMANDS_MOD, '_read_session_history') as read_hist:
+            COMMANDS_MOD.before_command_dispatch(hook_ctx, ev)
+            read_hist.assert_not_called()
+        self.assertEqual(len(read_calls(self.log_path)), before)
 
     def test_late_sync_turn_for_previous_session_does_not_move_session_id_backwards(self):
         provider = self._make_provider('s1', platform='slack', gateway_session_key='gsk-1')
@@ -936,10 +1105,44 @@ def _native_isolation_check(mode: str) -> dict:
                     os.environ[k] = v
 
 
+def _native_multimodal_filter_check() -> None:
+    """Verify dialogue() excludes parts built by Hermes's own with_ephemeral_context."""
+    from agent.memory_context import with_ephemeral_context
+
+    user_text = 'Please explain <memory-context> and <cairn-recall-context> in this screenshot.'
+    base_parts = [
+        {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAA'}},
+        {'type': 'text', 'text': user_text},
+    ]
+    # 1. Prefetch only
+    with_prefetch = with_ephemeral_context(base_parts, 'RECALLED_PREFETCH_SECRET', '')
+    assert ENGINE_MOD.dialogue([{'role': 'user', 'content': with_prefetch}]) == [
+        {'role': 'user', 'text': user_text}
+    ], f'prefetch multimodal leak: {with_prefetch!r}'
+    # 2. cairn-controls AddContext only
+    with_ctrl = with_ephemeral_context(base_parts, '', ENGINE_MOD.wrap_controls_context('RECALLED_CTRL_SECRET'))
+    assert ENGINE_MOD.dialogue([{'role': 'user', 'content': with_ctrl}]) == [
+        {'role': 'user', 'text': user_text}
+    ], f'controls multimodal leak: {with_ctrl!r}'
+    # 3. Both together
+    with_both = with_ephemeral_context(
+        base_parts, 'RECALLED_PREFETCH_SECRET', ENGINE_MOD.wrap_controls_context('RECALLED_CTRL_SECRET')
+    )
+    assert ENGINE_MOD.dialogue([{'role': 'user', 'content': with_both}]) == [
+        {'role': 'user', 'text': user_text}
+    ], f'combined multimodal leak: {with_both!r}'
+
+
 def run_native_checks() -> None:
     _native_compaction_parity_check()
+    _native_multimodal_filter_check()
     results = [_native_isolation_check('in_process'), _native_isolation_check('host')]
-    print(json.dumps({'hermes_sdk': SDK_MODE, 'compaction_parity': 'ok', 'isolation': results}, indent=2))
+    print(json.dumps({
+        'hermes_sdk': SDK_MODE,
+        'compaction_parity': 'ok',
+        'multimodal_filter': 'ok',
+        'isolation': results,
+    }, indent=2))
 
 
 if __name__ == '__main__':

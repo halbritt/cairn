@@ -1251,7 +1251,7 @@ func TestInstallationRecallIsDecidedBeforeInboxHandling(t *testing.T) {
 }
 
 // hermesMemory is a call from the Hermes memory provider
-// (integrations/hermes/__init__.py invoke): the dispatched event name, the
+// (integrations/hermes/cairn/provider.py invoke): the dispatched event name, the
 // session and directory, and the event's fields.
 func hermesMemory(event string, fields map[string]any) map[string]any {
 	out := map[string]any{"hook_event_name": event, "session_id": "20261217_120000_a1b2c3", "cwd": "/w"}

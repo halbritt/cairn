@@ -1,4 +1,4 @@
-"""Profile-level Cairn controls and bare-continue resume recall."""
+"""Profile-level Cairn controls, live cwd tracking, compress guard, and bare-continue recall."""
 from __future__ import annotations
 
 import json
@@ -11,8 +11,8 @@ import subprocess
 import time
 from typing import Any
 
-from hermes_sdk import CommandContext, HookContext, Plugin, turn
-from hermes_sdk.hooks import AddContext, TurnInput
+from hermes_sdk import CommandContext, HookContext, Plugin, command as command_hooks, turn
+from hermes_sdk.hooks import AddContext, CommandSeen, TurnInput, TurnReply
 from hermes_sdk.memory import is_trivial_prompt
 
 from .controls import (
@@ -32,6 +32,7 @@ from .engine import (
     is_resume_prompt,
     run_engine,
     selected_dialogue,
+    wrap_controls_context,
 )
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,44 @@ def _load_lifecycle_config(home: Path) -> dict[str, Any] | None:
         return None
     loaded = json.loads(path.read_text(encoding='utf-8'))
     return loaded if isinstance(loaded, dict) else None
+
+
+def _session_key_and_cwd(ctx: HookContext) -> tuple[str, str]:
+    gateway_key = ''
+    cwd = ''
+    try:
+        gateway_key = ctx.session.key or ''
+    except RuntimeError:
+        gateway_key = ''
+    try:
+        cwd = ctx.session.cwd or ''
+    except RuntimeError:
+        cwd = ''
+    return gateway_key, cwd
+
+
+def _record_session_cwd(ctx: HookContext, session_id: str, platform: str) -> tuple[str, str, str]:
+    """Persist the live per-session working directory into the conversation control record."""
+    home = ctx.services.profile_home
+    gateway_key, live_cwd = _session_key_and_cwd(ctx)
+    effective_cwd = live_cwd or os.environ.get('TERMINAL_CWD') or os.getcwd()
+    try:
+        key = conversation_key('cli' if platform == 'cli' else 'gateway', gateway_key or session_id)
+    except ValueError:
+        return '', '', effective_cwd
+    if live_cwd and session_id:
+        try:
+            with change_control(home, key) as record:
+                raw_cwds = record.get('session_cwds')
+                cwds = {k: v for k, v in raw_cwds.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(raw_cwds, dict) else {}
+                cwds.pop(session_id, None)
+                cwds[session_id] = live_cwd
+                while len(cwds) > 32:
+                    del cwds[next(iter(cwds))]
+                record['session_cwds'] = cwds
+        except (OSError, ValueError):
+            logger.warning('Cairn live cwd could not be stored for session %s', session_id)
+    return key, gateway_key, effective_cwd
 
 
 def _invoke_lifecycle(
@@ -167,7 +206,7 @@ def _read_session_history(home: Path, session_id: str) -> list[dict[str, Any]]:
         db.close()
 
 
-def retry(home: Path, key: str) -> str:
+def retry(home: Path, key: str, *, event_name: str = 'SessionEnd') -> str:
     record = read_control(home, key)
     if not record.get('pending'):
         return describe_status(record)
@@ -180,8 +219,13 @@ def retry(home: Path, key: str) -> str:
     history = _read_session_history(home, session_id)
     snapshot = selected_dialogue(history, turn_capture=bool(record.get('turn_capture', False)))
     if not snapshot or dialogue_digest(snapshot) != record.get('pending_digest'):
-        return 'Cairn retry unavailable: the exact pending turn is no longer in active history. Use explicit memory tools.'
-    cwd = record.get('cwd') or os.environ.get('TERMINAL_CWD') or os.getcwd()
+        return (
+            'Cairn retry unavailable: the stored session text differs from what was pending capture '
+            '(for example, because a secret was redacted or history changed). Use explicit memory tools.'
+        )
+    raw_cwds = record.get('session_cwds')
+    session_cwd = raw_cwds.get(session_id) if isinstance(raw_cwds, dict) else None
+    cwd = (session_cwd if isinstance(session_cwd, str) and session_cwd else None) or record.get('cwd') or os.environ.get('TERMINAL_CWD') or os.getcwd()
     binding = record.get('binding')
     if not is_memory_active(cwd, binding):
         with change_control(home, key) as updated:
@@ -191,7 +235,7 @@ def retry(home: Path, key: str) -> str:
         home,
         key,
         config,
-        'SessionEnd',
+        event_name,
         session_id=session_id,
         cwd=cwd,
         binding=binding,
@@ -236,38 +280,26 @@ def command(ctx: CommandContext, arguments: str) -> str:
 
 @plugin.on(turn.before_start)
 def resume_recall(ctx: HookContext, event: TurnInput) -> AddContext | None:
-    """Recall Cairn context for bare continue/resume prompts when Hermes skips prefetch."""
-    prompt = extract_prompt_text(event.user_message)
-    if not is_resume_prompt(prompt) or not is_trivial_prompt(prompt):
-        return None
+    """Record live session cwd for the memory provider and recall bare continue prompts."""
     platform = (event.platform or 'cli').strip() or 'cli'
+    session_id = event.session_id or ''
     if event.parent_session_id or platform in ('cron', 'subagent', 'flush', 'auxiliary'):
         return None
     home = ctx.services.profile_home
     if not _cairn_provider_selected(home):
         return None
+    key, _gateway_key, cwd = _record_session_cwd(ctx, session_id, platform)
+    if not key:
+        return None
+    prompt = extract_prompt_text(event.user_message)
+    if not is_resume_prompt(prompt) or not is_trivial_prompt(prompt):
+        return None
     try:
         config = _load_lifecycle_config(home)
+        record = read_control(home, key)
     except (OSError, ValueError):
         return None
     if config is None:
-        return None
-    session_id = event.session_id or ''
-    gateway_key = ''
-    cwd = ''
-    try:
-        gateway_key = ctx.session.key or ''
-    except RuntimeError:
-        gateway_key = ''
-    try:
-        cwd = ctx.session.cwd or ''
-    except RuntimeError:
-        cwd = ''
-    cwd = cwd or os.environ.get('TERMINAL_CWD') or os.getcwd()
-    try:
-        key = conversation_key('cli' if platform == 'cli' else 'gateway', gateway_key or session_id)
-        record = read_control(home, key)
-    except (OSError, ValueError):
         return None
     binding = record.get('binding')
     if not is_memory_active(cwd, binding):
@@ -287,5 +319,44 @@ def resume_recall(ctx: HookContext, event: TurnInput) -> AddContext | None:
         return None
     context = result.get('hookSpecificOutput', {}).get('additionalContext', '')
     if isinstance(context, str) and context and len(context.encode('utf-8')) <= CONTEXT_BYTES:
-        return AddContext(context)
+        return AddContext(wrap_controls_context(context))
     return None
+
+
+@plugin.on(turn.reply_ready)
+def observe_turn_reply(ctx: HookContext, event: TurnReply) -> None:
+    """Refresh live session cwd after the turn finishes and before memory sync runs."""
+    platform = (event.platform or 'cli').strip() or 'cli'
+    if platform in ('cron', 'subagent', 'flush', 'auxiliary'):
+        return
+    if not _cairn_provider_selected(ctx.services.profile_home):
+        return
+    _record_session_cwd(ctx, event.session_id or '', platform)
+
+
+@plugin.on(command_hooks.before_dispatch)
+def before_command_dispatch(ctx: HookContext, event: CommandSeen) -> None:
+    """Capture any pending unconfirmed turn before messaging /compress compacts history."""
+    if event.command != 'compress':
+        return
+    home = ctx.services.profile_home
+    if not _cairn_provider_selected(home):
+        return
+    surface = 'cli' if event.surface == 'cli' else 'gateway'
+    session_key = event.session_key or ''
+    if surface == 'gateway' and not session_key:
+        try:
+            session_key = ctx.session.key or ctx.session.session_id
+        except RuntimeError:
+            session_key = ''
+    try:
+        key = conversation_key(surface, session_key)
+        record = read_control(home, key)
+    except (OSError, ValueError):
+        return
+    if not record.get('pending'):
+        return
+    try:
+        retry(home, key, event_name='PreCompact')
+    except (OSError, ValueError, sqlite3.Error):
+        logger.warning('Cairn pre-compress capture failed; pending state kept for /cairn retry.')

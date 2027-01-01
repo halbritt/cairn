@@ -212,7 +212,7 @@ def events(harness, work, session):
         return start, start, later
     if harness == "hermes":
         # As the two plugins send them: the memory provider's recall
-        # (integrations/hermes/__init__.py invoke) and the coordination
+        # (integrations/hermes/cairn/provider.py invoke) and the coordination
         # plugin's turn start (coordination.py invoke).
         recall = ("UserPromptSubmit", dict(hook_event_name="UserPromptSubmit", session_id=session, cwd=str(work),
                                            prompt="How do I handle lease expiry?", source=""))
