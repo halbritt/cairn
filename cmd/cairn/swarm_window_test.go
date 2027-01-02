@@ -152,6 +152,29 @@ func TestSwarmWindowCodexAndUnknownHarness(t *testing.T) {
 	}
 }
 
+func TestSwarmWindowWithNativeBridgeBinding(t *testing.T) {
+	bindings, proc, path := fixtureClaudeWindowFile(t)
+	writeSwarmWindowFixture(t, path, fixtureClaudeWindowUsage(321))
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fixtureSwarmWindowSession(t, stateDir, proc, "hermes", "agent-hermes", hermesFixtureNative, root)
+	writeSwarmHerdrJSON(t, bindings, "bridge", map[string]any{
+		"harness": "hermes", "state_dir": stateDir, "hermes_home": root,
+		"native_delivery": true, "idle_wakeup": true,
+	})
+	store := hermesStore(t, 4096, 0, hermesFixtureSQL, []hermesSession{hermesRow(hermesFixtureNative)})
+	writeSwarmWindowFixture(t, filepath.Join(root, "state.db"), string(store))
+
+	got := newTranscriptWindowReader(bindings, proc)(t.Context())
+	if got.Status != "ok" || got.Sessions != 2 ||
+		got.Windows["agent-claude"].UsedTokens != 321 || got.Windows["agent-hermes"].UsedTokens != 150_000 {
+		t.Fatalf("expected both context windows, got %+v", got)
+	}
+}
+
 func TestSwarmWindowRefusesReplacedCodexRollout(t *testing.T) {
 	root := t.TempDir()
 	bindings, stateDir, proc := makeSwarmHerdrDirectories(t, root)

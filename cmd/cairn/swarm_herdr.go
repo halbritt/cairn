@@ -95,14 +95,25 @@ func newHerdrPaneReader(bindingsDir, procRoot string, stationUsers ...func() int
 }
 
 type swarmHerdrBinding struct {
-	Harness    string `json:"harness"`
-	StateDir   string `json:"state_dir"`
-	IdleWakeup string `json:"idle_wakeup"`
-	ConfigHome string `json:"config_home"`
-	AgyHome    string `json:"agy_home"`
-	HermesHome string `json:"hermes_home"`
+	Harness    string               `json:"harness"`
+	StateDir   string               `json:"state_dir"`
+	IdleWakeup swarmHerdrExecutable `json:"idle_wakeup"`
+	ConfigHome string               `json:"config_home"`
+	AgyHome    string               `json:"agy_home"`
+	HermesHome string               `json:"hermes_home"`
 	// OpenCodeData is OpenCode's data directory, the one holding opencode.db.
 	OpenCodeData string `json:"opencode_data"`
+}
+
+type swarmHerdrExecutable string
+
+func (executable *swarmHerdrExecutable) UnmarshalJSON(data []byte) error {
+	// Native OpenCode and Hermes bridges use true and supply no Herdr executable.
+	if string(data) == "true" {
+		*executable = ""
+		return nil
+	}
+	return json.Unmarshal(data, (*string)(executable))
 }
 
 type swarmHerdrState struct {
@@ -201,8 +212,8 @@ func scanSwarmHerdrSessions(ctx context.Context, bindingsDir, procRoot string) (
 		if err != nil || json.Unmarshal(data, &binding) != nil {
 			return scan, errors.New("could not read a Cairn binding")
 		}
-		if scan.client.Executable == "" && filepath.IsAbs(binding.IdleWakeup) {
-			scan.client.Executable = binding.IdleWakeup
+		if executable := string(binding.IdleWakeup); scan.client.Executable == "" && filepath.IsAbs(executable) {
+			scan.client.Executable = executable
 		}
 		if binding.StateDir == "" {
 			return scan, errors.New("a Cairn binding has no session state directory")
