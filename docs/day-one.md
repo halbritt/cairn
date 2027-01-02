@@ -94,10 +94,11 @@ done
 ```
 
 Start a fresh session and check its skill list. Skills teach the agent how
-to use its tools. [Connect the tools](mcp/overview.md) separately. The
-[Hermes installer](hermes-lifecycle.md#installation) includes the base skill
-and adds the coordinator when messaging is enabled. You can also use the
-[CLI directly](guides/campaign-start.md#4-preview-the-team).
+to use its tools. [Connect the tools](mcp/overview.md) separately. Cairn's
+[Hermes installers](hermes-lifecycle.md#installation) include the base skill
+and add the coordinator when messaging is enabled (standalone
+`hermes memory setup cairn` configures the memory provider only). You can also
+use the [CLI directly](guides/campaign-start.md#4-preview-the-team).
 
 ## Preview a team
 

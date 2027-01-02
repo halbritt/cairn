@@ -197,8 +197,20 @@ func (h hermes) readV1Memory(l *legacy, path string, files map[string]string) er
 
 func (h hermes) render(opts InstallOptions, r installation.Record, _ legacy, packages pluginpkg.Packages) error {
 	sources := map[string]map[string]string{
-		"cairn":              {"__init__.py": "__init__.py", "controls.py": "controls.py"},
-		"cairn-controls":     {"__init__.py": "commands.py", "controls.py": "controls.py", "plugin.yaml": "commands-plugin.yaml"},
+		"cairn": {
+			"__init__.py": "cairn/__init__.py",
+			"provider.py": "cairn/provider.py",
+			"engine.py":   "cairn/engine.py",
+			"controls.py": "cairn/controls.py",
+			"plugin.yaml": "cairn/plugin.yaml",
+			"README.md":   "cairn/README.md",
+		},
+		"cairn-controls": {
+			"__init__.py": "commands.py",
+			"controls.py": "cairn/controls.py",
+			"engine.py":   "cairn/engine.py",
+			"plugin.yaml": "commands-plugin.yaml",
+		},
 		"cairn-coordination": {"__init__.py": "coordination.py"},
 	}
 	// Each plugin sends the hook its own events, as on the staged route: the

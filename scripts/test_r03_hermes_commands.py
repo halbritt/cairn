@@ -67,8 +67,8 @@ class SelectedMemoryCommands(unittest.TestCase):
             with self.subTest(failure=type(failure).__name__):
                 arguments = {'side_effect': failure} if isinstance(failure, Exception) else {'return_value': failure}
                 with patch.object(plugin, 'run_engine', **arguments), self.assertLogs(plugin.logger, 'WARNING') as logs:
-                    self.provider.post_turn(session_id=self.provider.session_id,
-                                            conversation_history=[dict(role='user', content='PRIVATE')])
+                    self.provider.sync_turn('PRIVATE', '', session_id=self.provider.session_id,
+                                            messages=[dict(role='user', content='PRIVATE')])
                 self.assertTrue(self.provider.capture_pending)
                 self.assertNotIn('PRIVATE', str(logs.output))
 
@@ -85,10 +85,10 @@ class SelectedMemoryCommands(unittest.TestCase):
         process.communicate.side_effect = [KeyboardInterrupt(), ('', '')]
         process.__enter__ = Mock(return_value=process)
         process.__exit__ = Mock(return_value=False)
-        with patch.object(plugin.subprocess, 'Popen', return_value=process), patch.object(plugin.os, 'killpg') as kill:
+        with patch.object(plugin.engine.subprocess, 'Popen', return_value=process), patch.object(plugin.engine.os, 'killpg') as kill:
             with self.assertRaises(KeyboardInterrupt):
-                plugin.run_engine(['/selected/inbox'], {})
-        kill.assert_called_once_with(987654, plugin.signal.SIGKILL)
+                plugin.engine.run_engine(['/selected/inbox'], {})
+        kill.assert_called_once_with(987654, plugin.engine.signal.SIGKILL)
         self.assertEqual(process.communicate.call_count, 2)
 
     def test_process_group_values_at_or_below_one_are_never_signalled(self):
@@ -97,9 +97,9 @@ class SelectedMemoryCommands(unittest.TestCase):
             process.communicate.side_effect = subprocess.TimeoutExpired('fixture', 1)
             process.__enter__ = Mock(return_value=process)
             process.__exit__ = Mock(return_value=False)
-            with self.subTest(pid=pid), patch.object(plugin.subprocess, 'Popen', return_value=process), patch.object(plugin.os, 'killpg') as kill:
+            with self.subTest(pid=pid), patch.object(plugin.engine.subprocess, 'Popen', return_value=process), patch.object(plugin.engine.os, 'killpg') as kill:
                 with self.assertRaises(RuntimeError):
-                    plugin.run_engine(['/selected/inbox'], {}, timeout=1)
+                    plugin.engine.run_engine(['/selected/inbox'], {}, timeout=1)
                 kill.assert_not_called()
 
 

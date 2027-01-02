@@ -55,10 +55,14 @@ func TestPluginAssetsMatchGitTracked(t *testing.T) {
 		"skills/cairn",
 		"skills/cairn-coordinator",
 		"integrations/opencode/plugin.js",
-		"integrations/hermes/__init__.py",
+		"integrations/hermes/cairn/__init__.py",
+		"integrations/hermes/cairn/provider.py",
+		"integrations/hermes/cairn/engine.py",
+		"integrations/hermes/cairn/controls.py",
+		"integrations/hermes/cairn/plugin.yaml",
+		"integrations/hermes/cairn/README.md",
 		"integrations/hermes/commands.py",
 		"integrations/hermes/commands-plugin.yaml",
-		"integrations/hermes/controls.py",
 		"integrations/hermes/coordination.py",
 	).Output()
 	if err != nil {

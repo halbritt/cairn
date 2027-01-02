@@ -214,8 +214,19 @@ def mcp_messaging_enabled(args):
 INSTALLER_MCP_FLAGS = ('--socket', '--token-file', '--repo', '--task', '--run', '--search-view',
                        '--tool-profile', '--client-harness')
 CONNECTION_FLAGS = ('--socket', '--token-file', '--repo')
-CAIRN_PLUGIN_FILES = ('plugins/cairn/__init__.py', 'plugins/cairn/controls.py', 'plugins/cairn-controls/__init__.py',
-                      'plugins/cairn-controls/controls.py', 'plugins/cairn-controls/plugin.yaml')
+CAIRN_PLUGIN_SOURCES = {
+    'plugins/cairn/__init__.py': ROOT / 'integrations/hermes/cairn/__init__.py',
+    'plugins/cairn/provider.py': ROOT / 'integrations/hermes/cairn/provider.py',
+    'plugins/cairn/engine.py': ROOT / 'integrations/hermes/cairn/engine.py',
+    'plugins/cairn/controls.py': ROOT / 'integrations/hermes/cairn/controls.py',
+    'plugins/cairn/plugin.yaml': ROOT / 'integrations/hermes/cairn/plugin.yaml',
+    'plugins/cairn/README.md': ROOT / 'integrations/hermes/cairn/README.md',
+    'plugins/cairn-controls/__init__.py': ROOT / 'integrations/hermes/commands.py',
+    'plugins/cairn-controls/controls.py': ROOT / 'integrations/hermes/cairn/controls.py',
+    'plugins/cairn-controls/engine.py': ROOT / 'integrations/hermes/cairn/engine.py',
+    'plugins/cairn-controls/plugin.yaml': ROOT / 'integrations/hermes/commands-plugin.yaml',
+}
+CAIRN_PLUGIN_FILES = tuple(CAIRN_PLUGIN_SOURCES)
 
 
 def split_mcp_args(args):
@@ -347,11 +358,7 @@ def check_rerun(home, selected):
     except (OSError, ValueError):
         record = {}
     files = record.get('files') if isinstance(record, dict) and isinstance(record.get('files'), dict) else {}
-    sources = dict(zip(CAIRN_PLUGIN_FILES, (
-        ROOT / 'integrations/hermes/__init__.py', ROOT / 'integrations/hermes/controls.py',
-        ROOT / 'integrations/hermes/commands.py', ROOT / 'integrations/hermes/controls.py',
-        ROOT / 'integrations/hermes/commands-plugin.yaml')))
-    for name, source in sources.items():
+    for name, source in CAIRN_PLUGIN_SOURCES.items():
         target = home / name
         if not target.is_file():
             continue
@@ -421,15 +428,12 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
     check_write_targets(home, targets)
     plugin = home / 'plugins/cairn'
     plugin.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for source, target in [(ROOT / 'integrations/hermes/__init__.py', plugin / '__init__.py'),
-                           (ROOT / 'integrations/hermes/controls.py', plugin / 'controls.py')]:
-        shutil.copyfile(source, target)
-    for stale in RETIRED_BUNDLE_FILES:
-        (plugin / stale).unlink(missing_ok=True)
     commands = home / 'plugins/cairn-controls'
     commands.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for source, name in [('commands.py', '__init__.py'), ('controls.py', 'controls.py'), ('commands-plugin.yaml', 'plugin.yaml')]:
-        shutil.copyfile(ROOT / 'integrations/hermes' / source, commands / name)
+    for rel, source in CAIRN_PLUGIN_SOURCES.items():
+        shutil.copyfile(source, home / rel)
+    for stale in RETIRED_BUNDLE_FILES:
+        (plugin / stale).unlink(missing_ok=True)
     enabled = config.setdefault('plugins', {}).setdefault('enabled', [])
     if 'cairn-controls' not in enabled:
         enabled.append('cairn-controls')
@@ -508,8 +512,7 @@ def install(home, native, claude, skill, model=None, preview_model=None, recall_
         'lifecycle_binary': lifecycle_bin,
         'staged_memory': staged_inputs,
         'files': {str(p.relative_to(home)): hashlib.sha256(p.read_bytes()).hexdigest()
-                  for p in (plugin / '__init__.py', plugin / 'controls.py',
-                            commands / '__init__.py', commands / 'controls.py', commands / 'plugin.yaml', *skill_files)}})
+                  for p in (*(home / rel for rel in CAIRN_PLUGIN_FILES), *skill_files)}})
     return config
 
 
