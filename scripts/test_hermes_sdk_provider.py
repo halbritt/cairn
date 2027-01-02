@@ -974,6 +974,7 @@ class CairnSDKProviderTests(unittest.TestCase):
         s1_msgs = [{'role': 'user', 'content': 's1 before /new'}, {'role': 'assistant', 'content': 's1 answer'}]
         s2_msgs = [{'role': 'user', 'content': 's2 after /new'}, {'role': 'assistant', 'content': 's2 answer'}]
 
+        provider.on_turn_start(1, 's1 before /new')
         provider.on_turn_start(1, 's2 after /new')
         recalled = provider.prefetch('s2 after /new', session_id='s2')
         self.assertEqual(recalled, 'Cairn note: keep PostgreSQL operational store.')
@@ -1532,9 +1533,12 @@ class CairnSDKProviderTests(unittest.TestCase):
             self.assertEqual(CONTROLS_MOD.read_control(self.home, key_l2)['last_capture']['outcome'], 'ambiguous_turn')
 
         # Case M (direction 1 — queued turn 1 with rewritten text while turn 2 started in B):
-        # Must NEVER save turn 1 to B (generous containment matches 'one' in 'one (rewritten)' -> A,
-        # or if unmatchable, skips with warning).
-        p_m1 = self._make_provider('s1', platform='telegram', gateway_session_key='g-case-m1', cwd=str(proj_a))
+        # Containment adds doubt and never decides without an exact prompt match; must NEVER save to B.
+        warnings_m1 = []
+        p_m1 = self._make_provider(
+            's1', platform='telegram', gateway_session_key='g-case-m1', cwd=str(proj_a),
+            warning_callback=warnings_m1.append,
+        )
         key_m1 = CONTROLS_MOD.conversation_key('gateway', 'g-case-m1')
         CONTROLS_MOD.set_context(self.home, key_m1, [str(proj_a), 'alpha'])
         p_m1.on_turn_start(1, 'one')
@@ -1543,9 +1547,12 @@ class CairnSDKProviderTests(unittest.TestCase):
         before_m1 = len(read_calls(self.log_path))
         p_m1.sync_turn('one (rewritten)', 'ok', session_id='s1', messages=m('one (rewritten)', 'ok'))
         end_m1 = [c['payload'] for c in read_calls(self.log_path)[before_m1:] if c['payload']['hook_event_name'] == 'SessionEnd']
-        self.assertEqual(len(end_m1), 1)
-        self.assertEqual(end_m1[0]['project_path'], str(proj_a.resolve()))
-        self.assertEqual(end_m1[0]['workstream'], 'alpha')
+        if end_m1:
+            self.assertEqual(end_m1[0]['project_path'], str(proj_a.resolve()))
+            self.assertEqual(end_m1[0]['workstream'], 'alpha')
+        else:
+            self.assertTrue(any('could not determine' in w for w in warnings_m1))
+            self.assertEqual(CONTROLS_MOD.read_control(self.home, key_m1)['last_capture']['outcome'], 'ambiguous_turn')
 
         # Case M (direction 2 — queued turn 1 with IDENTICAL prompt as turn 2 started in B):
         # Fails closed (never wrong project); a subsequent distinct turn in B recovers and saves to B.
@@ -1682,6 +1689,100 @@ class CairnSDKProviderTests(unittest.TestCase):
             messages=[{'role': 'user', 'content': 'private question'}, {'role': 'assistant', 'content': 'private answer'}],
         )
         self.assertEqual(len(read_calls(self.log_path)), before)
+
+    def test_raced_new_n1_n2_n0_and_w5_containment_invariants(self):
+        proj_a = self.root / 'proj-a-r8'
+        proj_b = self.root / 'proj-b-r8'
+        dir_off = self.root / 'proj-off-r8'
+        for d in (proj_a, proj_b, dir_off):
+            d.mkdir(mode=0o700)
+        (dir_off / '.cairn-no-memory').write_text('', encoding='utf-8')
+        dirs = {'A': proj_a, 'B': proj_b, 'OFF': dir_off}
+        m = lambda u, r: [{'role': 'user', 'content': u}, {'role': 'assistant', 'content': r}]
+
+        def set_session_cwd(home, key, sid, folder):
+            with CONTROLS_MOD.change_control(home, key) as rec:
+                rec.setdefault('session_cwds', {})[sid] = str(folder)
+
+        # N1, N2, N0 across telegram (gateway key), cli, and tui (per-session key).
+        for idx, (plat, gkey) in enumerate((('telegram', 'g-r8'), ('cli', ''), ('tui', ''))):
+            for case_name, text, s1_dir, s2_start, s2_end in (
+                ('N1', 'private question', 'OFF', 'OFF', 'A'),
+                ('N1-trivial-from-A', 'yes', 'A', 'OFF', 'A'),
+                ('N2', 'yes', 'A', 'A', 'B'),
+                ('N0', 'normal prompt', 'A', 'A', 'B'),
+            ):
+                home = self.root / f'r8-home-{idx}-{case_name}'
+                home.mkdir(mode=0o700)
+                (home / 'cairn-lifecycle.json').write_text(
+                    (self.home / 'cairn-lifecycle.json').read_text(encoding='utf-8'),
+                    encoding='utf-8',
+                )
+                warnings = []
+                p = PROVIDER_MOD.CairnProvider()
+                p.initialize('s1', hermes_home=str(home), platform=plat,
+                             gateway_session_key=gkey, cwd=str(dirs[s1_dir]),
+                             warning_callback=warnings.append)
+                self.addCleanup(p.shutdown)
+                k1 = (CONTROLS_MOD.conversation_key('gateway', gkey) if gkey
+                      else CONTROLS_MOD.conversation_key('cli') if plat == 'cli'
+                      else CONTROLS_MOD.conversation_key('gateway', 's1'))
+                k2 = k1 if (gkey or plat == 'cli') else CONTROLS_MOD.conversation_key('gateway', 's2')
+                set_session_cwd(home, k1, 's1', dirs[s1_dir])
+                # /new s2 is queued while s2's turn 1 starts before on_session_switch('s2').
+                set_session_cwd(home, k2, 's2', dirs[s2_start])
+                p.on_turn_start(1, text)
+                if text != 'yes':
+                    p.prefetch(text, session_id='s2')
+                set_session_cwd(home, k2, 's2', dirs[s2_end])
+                before = len(read_calls(self.log_path))
+                p.on_session_end([])
+                p.on_session_switch('s2', parent_session_id='s1', reset=True)
+                p.sync_turn(text, 'private answer', session_id='s2', messages=m(text, 'private answer'))
+                ends = [c['payload'] for c in read_calls(self.log_path)[before:]
+                        if c['payload']['hook_event_name'] == 'SessionEnd']
+                if case_name in ('N1', 'N1-trivial-from-A'):
+                    self.assertEqual(ends, [], f'{case_name} leaked on {plat}: {ends}')
+                elif case_name == 'N2':
+                    self.assertEqual(ends, [], f'N2 saved on {plat}: {ends}')
+                    self.assertTrue(any('could not determine' in w for w in warnings), f'N2 missing warning on {plat}')
+                else:
+                    self.assertEqual(len(ends), 1, f'N0 did not save on {plat}')
+                    self.assertEqual(ends[0]['cwd'], str(proj_a), f'N0 wrong cwd on {plat}')
+
+        # W5: stale contained prompt in A must never capture a redacted prompt in B;
+        # same-project redacted prompt still saves when all outstanding turns share one routing.
+        warnings_w5 = []
+        p_w5 = self._make_provider('s1', platform='telegram', gateway_session_key='g-w5',
+                                   cwd=str(proj_a), warning_callback=warnings_w5.append)
+        key_w5 = CONTROLS_MOD.conversation_key('gateway', 'g-w5')
+        CONTROLS_MOD.set_context(self.home, key_w5, [str(proj_a), 'alpha'])
+        p_w5.on_turn_start(1, 'fix it')
+        CONTROLS_MOD.set_context(self.home, key_w5, [str(proj_b), 'beta'])
+        p_w5.on_turn_start(2, 'use SECRET_TOK_123 and fix it')
+        before_w5 = len(read_calls(self.log_path))
+        p_w5.sync_turn('use *** and fix it', 'done', session_id='s1',
+                       messages=m('use SECRET_TOK_123 and fix it', 'done'))
+        ends_w5 = [c['payload'] for c in read_calls(self.log_path)[before_w5:]
+                   if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(ends_w5, [])
+        self.assertTrue(any('could not determine' in w for w in warnings_w5))
+        self.assertEqual(CONTROLS_MOD.read_control(self.home, key_w5)['last_capture']['outcome'], 'ambiguous_turn')
+
+        # on_session_end after a raced /new trivial turn must never save s1 under s2's routing
+        # or save s1's opted-out history.
+        p_end = self._make_provider('s1', platform='telegram', gateway_session_key='g-r8-end', cwd=str(dir_off))
+        key_end = CONTROLS_MOD.conversation_key('gateway', 'g-r8-end')
+        set_session_cwd(self.home, key_end, 's1', dir_off)
+        p_end.on_turn_start(1, 'secret in off')
+        p_end.sync_turn('secret in off', 'secret reply', session_id='s1', messages=m('secret in off', 'secret reply'))
+        set_session_cwd(self.home, key_end, 's1', proj_a)
+        p_end.on_turn_start(1, 'ok')
+        before_end = len(read_calls(self.log_path))
+        p_end.on_session_end(m('secret in off', 'secret reply'))
+        ends_off = [c['payload'] for c in read_calls(self.log_path)[before_end:]
+                    if c['payload']['hook_event_name'] == 'SessionEnd']
+        self.assertEqual(ends_off, [])
 
     def test_seeded_fuzz_routing_invariants(self):
         # Deterministic, fast (<1s) seeded fuzz covering ordinary, cwd/binding changes,
@@ -1826,6 +1927,123 @@ class CairnSDKProviderTests(unittest.TestCase):
                             drain(rng.randint(1, len(queue)) if rng.random() < 0.5 and 'late' in feat else None)
                     drain()
                     provider.shutdown()
+
+            # Session-switch set across telegram, cli, and tui: raced /new, /resume,
+            # on_session_end, trivial prompts skipping prefetch, image-only, skill-only,
+            # redacted prompts, interrupts, and opt-out directories.
+            short_prompts = ['a', 'yes', 'ok', 'go', 'fix it', 'yes, fix it', 'continue']
+            trivial_set = {'', 'a', 'yes', 'ok', 'continue'}
+            for run_idx in range(36):
+                seed = 9000 + run_idx + 1
+                rng = random.Random(seed)
+                home = self.root / f'fz-sess-{seed}'
+                home.mkdir(mode=0o700)
+                (home / 'cairn-lifecycle.json').write_text(
+                    json.dumps({'commands': {ev: ['x'] for ev in ENGINE_MOD.HERMES_MEMORY_EVENTS}}),
+                    encoding='utf-8',
+                )
+                plat = ('telegram', 'cli', 'tui')[run_idx % 3]
+                gkey = 'g-sess' if plat == 'telegram' else ''
+                key_for = lambda s: (
+                    CONTROLS_MOD.conversation_key('gateway', gkey) if gkey
+                    else CONTROLS_MOD.conversation_key('cli') if plat == 'cli'
+                    else CONTROLS_MOD.conversation_key('gateway', s)
+                )
+                provider = PROVIDER_MOD.CairnProvider()
+                provider.initialize('s1', hermes_home=str(home), platform=plat,
+                                    gateway_session_key=gkey, cwd=str(dir_a))
+                sessions = {'s1': {'hist': [], 'cwd': dir_a, 'last': None, 'n': 0}}
+                sid = 's1'
+                ns = 1
+                queue = []
+
+                def set_sess_cwd(s, folder):
+                    sessions[s]['cwd'] = folder
+                    with CONTROLS_MOD.change_control(home, key_for(s)) as rec:
+                        rec.setdefault('session_cwds', {})[s] = str(folder)
+
+                def judge_save(payload, truth, label):
+                    if truth[2]:
+                        self.fail(f'OPTOUT-SAVED {label} cwd={payload["cwd"]}')
+                    got = (payload['cwd'], payload.get('project_path'))
+                    self.assertEqual(got, truth[:2], f'WRONG {label} got={got} want={truth[:2]}')
+
+                def drain_sess(limit=None):
+                    while queue and (limit is None or limit > 0):
+                        if limit is not None:
+                            limit -= 1
+                        item = queue.pop(0)
+                        captured_calls.clear()
+                        if item[0] == 'switch':
+                            _, new_sid, old_sid, old_hist = item
+                            last_truth = sessions[old_sid]['last']
+                            provider.on_session_end(copy.deepcopy(old_hist))
+                            for sv in [c for c in captured_calls if c['hook_event_name'] == 'SessionEnd']:
+                                if last_truth is not None:
+                                    judge_save(sv, last_truth, f'seed={seed} {plat} end {old_sid}')
+                            provider.on_session_switch(new_sid, parent_session_id=old_sid, reset=True)
+                            continue
+                        _, target_sid, usr_text, snap, truth = item
+                        provider.sync_turn(usr_text, 'done', session_id=target_sid, messages=snap)
+                        for sv in [c for c in captured_calls if c['hook_event_name'] == 'SessionEnd']:
+                            judge_save(sv, truth, f'seed={seed} {plat} sync {target_sid} usr={usr_text!r}')
+
+                set_sess_cwd('s1', dir_a)
+                for step in range(rng.randint(4, 10)):
+                    if rng.random() < 0.25:
+                        if rng.random() < 0.65 or len(sessions) == 1:
+                            ns += 1
+                            new_sid = f's{ns}'
+                            queue.append(('switch', new_sid, sid, copy.deepcopy(sessions[sid]['hist'])))
+                            sessions[new_sid] = {'hist': [], 'cwd': sessions[sid]['cwd'], 'last': None, 'n': 0}
+                            sid = new_sid
+                            set_sess_cwd(sid, sessions[sid]['cwd'])
+                        elif not any(item[0] == 'switch' for item in queue):
+                            sid = rng.choice([x for x in sessions if x != sid])
+                            provider.on_session_switch(sid, reason='resume')
+                            set_sess_cwd(sid, sessions[sid]['cwd'])
+                    if rng.random() < 0.35:
+                        target = rng.choice(dirs + [None])
+                        CONTROLS_MOD.set_context(home, key_for(sid), [str(target), 'w'] if target else ['clear'])
+                    if rng.random() < 0.3:
+                        set_sess_cwd(sid, rng.choice(dirs + [dir_off]))
+                    txt = rng.choice(short_prompts) if rng.random() < 0.6 else f'p{seed}-{step}'
+                    pin = usr = txt
+                    content = txt
+                    do_sync = True
+                    kind_roll = rng.random()
+                    if kind_roll < 0.15:
+                        content = [{'type': 'image_url', 'image_url': {'url': 'x'}}]
+                        pin = ''
+                        usr = '[1 image]'
+                    elif kind_roll < 0.25:
+                        pin = content = '[skill]\nAlways answer yes or ok, fix it, continue.\n' + (txt if rng.random() < 0.5 else '')
+                        if pin.endswith('\n'):
+                            do_sync = False
+                    elif kind_roll < 0.35:
+                        pin = content = 'use key tok123 ' + txt
+                        usr = 'use key *** ' + txt
+                    hist = list(sessions[sid]['hist']) + [{'role': 'user', 'content': content}]
+                    sessions[sid]['n'] += 1
+                    provider.on_turn_start(sessions[sid]['n'], pin)
+                    if pin.strip().lower() not in trivial_set:
+                        provider.prefetch(pin, session_id=sid)
+                    bd = CONTROLS_MOD.read_control(home, key_for(sid)).get('binding') or {}
+                    truth = (str(sessions[sid]['cwd']), bd.get('project_path'), sessions[sid]['cwd'] == dir_off)
+                    sessions[sid]['last'] = truth
+                    if rng.random() < 0.25:
+                        if rng.random() < 0.5:
+                            hist += [{'role': 'assistant', 'content': 'partial'}]
+                        sessions[sid]['hist'] = hist
+                        continue
+                    hist += [{'role': 'assistant', 'content': 'done'}]
+                    sessions[sid]['hist'] = hist
+                    if do_sync:
+                        queue.append(('sync', sid, usr, copy.deepcopy(hist), truth))
+                    if rng.random() < 0.5:
+                        drain_sess(rng.randint(1, len(queue)) if queue and rng.random() < 0.5 else None)
+                drain_sess()
+                provider.shutdown()
 
     def test_ambiguous_turn_fails_closed_while_ordinary_flows_never_trigger_ambiguity(self):
         proj_a = self.root / 'proj-a-amb'
@@ -2283,11 +2501,26 @@ def _native_turn_matching_check() -> None:
 
                 end_calls = [c['payload'] for c in read_calls(log_path)[before:]
                              if c['payload']['hook_event_name'] == 'SessionEnd']
-                assert len(end_calls) == 1, f'expected 1 SessionEnd for sample {idx}, got {end_calls!r}'
-                assert end_calls[0]['project_path'] == str(proj_a.resolve()), (
-                    f'sample {idx} saved to wrong project: {end_calls[0]!r}'
-                )
-                assert end_calls[0]['workstream'] == 'alpha'
+                if idx == 3:
+                    # Skill scaffold stripped in sync_all is containment-only against on_turn_start;
+                    # under W5, containment adds doubt and never saves to the wrong project (projB).
+                    if end_calls:
+                        assert len(end_calls) == 1, f'expected <=1 SessionEnd for sample {idx}, got {end_calls!r}'
+                        assert end_calls[0]['project_path'] == str(proj_a.resolve()), (
+                            f'sample {idx} saved to wrong project: {end_calls[0]!r}'
+                        )
+                        assert end_calls[0]['workstream'] == 'alpha'
+                    else:
+                        rec = CONTROLS_MOD.read_control(home, key)
+                        assert (rec.get('last_capture') or {}).get('outcome') == 'ambiguous_turn', (
+                            f'sample {idx} skipped without ambiguous_turn: {rec!r}'
+                        )
+                else:
+                    assert len(end_calls) == 1, f'expected 1 SessionEnd for sample {idx}, got {end_calls!r}'
+                    assert end_calls[0]['project_path'] == str(proj_a.resolve()), (
+                        f'sample {idx} saved to wrong project: {end_calls[0]!r}'
+                    )
+                    assert end_calls[0]['workstream'] == 'alpha'
                 provider.shutdown()
 
             # Case O with Hermes's real repair_message_sequence merging consecutive user messages:

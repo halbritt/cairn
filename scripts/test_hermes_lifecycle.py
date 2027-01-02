@@ -165,11 +165,12 @@ class HermesBoundaryTests(unittest.TestCase):
             )
 
         with patch.object(provider_mod, 'run_engine', side_effect=run):
-            for turn in (1, 1, 2):
+            for turn in (1, 2):
                 self.provider.on_turn_start(turn, 'resume')
         self.assertEqual(len(calls), 3)
         self.assertEqual([c[0] for c in calls], ['SessionStart', 'UserPromptSubmit', 'UserPromptSubmit'])
         self.assertEqual(self.provider.prefetch('resume', session_id=self.provider.session_id), 'version-3')
+        self.assertEqual(self.provider.prefetch('resume', session_id=self.provider.session_id), '')
         self.assertEqual(calls[0][1]['source'], 'startup')
         self.assertEqual(calls[1][1]['source'], 'resume')
         self.assertNotIn('retained_record_ids', calls[1][1])
