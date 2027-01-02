@@ -299,14 +299,21 @@ record so bindings, `session_cwds` and pending retries stay aligned with
 Each turn pins the project binding, capture setting (`turn_capture`), folder
 (`cwd`) and opt-out state it started with, and uses those pinned values for its
 save and for `/cairn retry`. Because `sync_turn` receives no turn identifier
-from Hermes, a save is matched to the unsaved turns in that session whose prompt
-equals its text, contains it, or is contained in it—or to all unsaved turns if
-none match. If all matching turns share one project, folder, capture setting and
-opt-out state, it saves; otherwise it fails closed: it skips the save, emits a
-warning, and `/cairn status` shows `skipped (ambiguous project or directory)`.
-As a result, interrupting a prompt, switching project (or folder) and sending
-the same text again can skip that automatic save; use explicit memory tools if
-needed.
+from Hermes, a save is compared with the unsaved turns of every session, not
+only its own. If any turn's prompt equals the save's text, the candidates are
+the equal prompts plus any prompt that contains the text or is contained in it;
+if none is equal, all unsaved turns are candidates. It saves only if all
+candidates share one project, folder, capture setting and opt-out state, and
+only when the matched turn belongs to the same session; if the match was
+recorded under another session, it is not saved. Otherwise it fails closed: it
+skips the save, emits a warning, and `/cairn status` shows
+`skipped (ambiguous project or directory)`. As a result:
+
+- Interrupting a prompt, switching project (or folder) and sending the same text
+  again can skip that automatic save; use explicit memory tools if needed.
+- After interrupting a prompt and using `/resume`, a first prompt that repeats
+  or contains the interrupted text can be skipped with a warning. The next turn
+  saves normally.
 
 Tool observations (`PostToolUse` for `read_file`, `write_file` and `patch` file
 paths, and `PostToolUseFailure` safe `error_type` tokens) are derived from the
@@ -409,6 +416,11 @@ continues in an allowed folder, a subsequent save can include recent messages
 from that session's history; start a new session with `/new` when leaving an
 opted-out folder to avoid that (see
 [Data boundaries in the plugin README](../integrations/hermes/cairn/README.md#disclosure)).
+If you use `/new` to leave an opted-out folder while an earlier save is still
+running, turns started before the switch finishes get no recall and no save of
+their own; `/cairn status` does not show this skip, and a later save in the new
+session can still include their text (with a project bound via `/cairn context`,
+the later save covers only its own turn, so that earlier text is not saved).
 Explicit tools remain available.
 
 Recall and capture use Hermes's `MemoryProvider` contract across CLI and
