@@ -124,6 +124,9 @@ the collection name, and the local selector executable.
   includes recent messages from that session—which can include earlier turns
   taken in the opted-out directory. Start a new session (`/new`) when leaving a
   `.cairn-no-memory` folder if you want prior turns excluded from future saves.
+  A rare `/new` race can still save a trivial first prompt taken in an opted-out
+  folder; see "Known gap" in
+  [Hermes lifecycle](https://github.com/halbritt/cairn/blob/main/docs/hermes-lifecycle.md).
 - **Live working directory limitation (privacy note):** Hermes only passes
   `cwd` to `MemoryProvider.initialize()` on some surfaces and never updates it
   mid-session. Without `cairn-controls` enabled, the memory provider cannot

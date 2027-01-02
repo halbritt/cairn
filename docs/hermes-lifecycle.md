@@ -409,7 +409,8 @@ git repository root or the bound project directory, and
 both when present at turn start and when entered during the turn (checked
 against both the turn's pinned folder and the newest recorded folder). Child,
 cron, flush and auxiliary runs are excluded. A turn taken in an opted-out folder
-is never saved by its own save, and an observed opt-out discards pending
+is not saved by its own save, apart from the rare `/new` race described below,
+and an observed opt-out discards pending
 dialogue for the current session (without clearing a different session's
 pending retry in the control record). However, if the same session later
 continues in an allowed folder, a subsequent save can include recent messages
@@ -421,6 +422,16 @@ running, turns started before the switch finishes get no recall and no save of
 their own; `/cairn status` does not show this skip, and a later save in the new
 session can still include their text (with a project bound via `/cairn context`,
 the later save covers only its own turn, so that earlier text is not saved).
+
+Known gap: a turn taken in an opted-out folder can still be saved when all of
+these happen together: the old session's last save failed or was skipped; `/new`
+is still queued when the new session's first turn starts; that turn's prompt is
+a trivial one (such as "ok") identical to the old session's last prompt; and you
+move to an allowed folder before its save runs. The same sequence between two
+allowed folders can save the turn under the wrong one. Closing this reliably
+needs a turn or session identifier from Hermes in `on_turn_start`, `sync_turn`
+and `on_session_end`.
+
 Explicit tools remain available.
 
 Recall and capture use Hermes's `MemoryProvider` contract across CLI and
