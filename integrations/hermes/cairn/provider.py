@@ -213,11 +213,11 @@ class CairnProvider(MemoryProvider):
           prefixes) identify candidates and containment matches join them to add
           doubt; if no prompt is equal, all outstanding turns form the pool
           (when ``allow_unmatched`` is True, or when a containment match exists).
-          One routing key among candidates selects the oldest match and drops
-          all outstanding turns up through its generation. A match recorded
-          under another session ID never observed ``session_id``'s routing at
-          turn start: opted-out matches stay opted out, and non-opted-out ones
-          fail closed.
+          One routing key among candidates selects the oldest candidate in the
+          pool and drops all outstanding turns up through its generation. A
+          match recorded under another session ID never observed ``session_id``'s
+          routing at turn start: opted-out matches stay opted out, and
+          non-opted-out ones fail closed.
         """
         if prefer_pending:
             if self._pending_turn_context is not None and self._pending_turn_context.session_id == session_id:
@@ -242,7 +242,9 @@ class CairnProvider(MemoryProvider):
             pool = outstanding
         if len({tc.routing_key() for tc in pool}) > 1:
             return None, True
-        chosen = exact[0] if exact else pool[0]
+        # Pool entries share one routing key; taking the oldest avoids consuming a
+        # later exact turn when an earlier containment turn (e.g. a skill prompt) saves first.
+        chosen = pool[0]
         if consume:
             done = chosen.generation
             self._turn_contexts = [tc for tc in self._turn_contexts if tc.generation > done]

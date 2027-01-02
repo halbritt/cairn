@@ -1784,6 +1784,54 @@ class CairnSDKProviderTests(unittest.TestCase):
                     if c['payload']['hook_event_name'] == 'SessionEnd']
         self.assertEqual(ends_off, [])
 
+    def test_skill_then_plain_repeat_o1_and_o2_do_not_overconsume_turn_contexts(self):
+        # O1 & O2: a skill-scaffolded turn followed by a plain repeat of its text while both
+        # saves are still queued and turn 3 starts elsewhere. Selecting pool[0] (oldest candidate)
+        # consumes turn 1's record rather than turn 2's exact match.
+        proj_a = self.root / 'proj-a-o12'
+        proj_b = self.root / 'proj-b-o12'
+        dir_off = self.root / 'proj-off-o12'
+        for d in (proj_a, proj_b, dir_off):
+            d.mkdir(mode=0o700)
+        (dir_off / '.cairn-no-memory').write_text('', encoding='utf-8')
+        dirs = {'A': proj_a, 'B': proj_b, 'OFF': dir_off}
+        skill_prompt = (
+            '[IMPORTANT: The user has invoked the "demo" skill, indicating they want you to follow '
+            'its instructions. The full skill content is loaded below.]\n\nDemo skill body.\n\n'
+            'The user has provided the following instruction alongside the skill invocation: fix it'
+        )
+        m = lambda u, r: [{'role': 'user', 'content': u}, {'role': 'assistant', 'content': r}]
+
+        def run_case(tag, first_dir, next_dir):
+            p = self._make_provider('s1', platform='telegram', gateway_session_key=f'g-{tag}', cwd=str(dirs[first_dir]))
+            key = CONTROLS_MOD.conversation_key('gateway', f'g-{tag}')
+            with CONTROLS_MOD.change_control(self.home, key) as rec:
+                rec['session_cwds'] = {'s1': str(dirs[first_dir])}
+            h = []
+            p.on_turn_start(1, skill_prompt)
+            h1 = h + m(skill_prompt, 'private one')
+            p.on_turn_start(2, 'fix it')
+            h2 = h1 + m('fix it', 'private two')
+            with CONTROLS_MOD.change_control(self.home, key) as rec:
+                rec['session_cwds'] = {'s1': str(dirs[next_dir])}
+            p.on_turn_start(3, 'run tests')
+            before = len(read_calls(self.log_path))
+            # Hermes strips skill scaffolding when calling sync_turn for turn 1.
+            p.sync_turn('fix it', 'private one', session_id='s1', messages=h1)
+            p.sync_turn('fix it', 'private two', session_id='s1', messages=h2)
+            return [c['payload'] for c in read_calls(self.log_path)[before:]
+                    if c['payload']['hook_event_name'] == 'SessionEnd']
+
+        # O1: both turns in A, turn 3 in B -> both saves go to A.
+        with self.subTest('O1'):
+            o1_ends = run_case('o1', 'A', 'B')
+            self.assertEqual([c['cwd'] for c in o1_ends], [str(proj_a), str(proj_a)])
+
+        # O2: both turns in opted-out folder, turn 3 in A -> neither turn is saved.
+        with self.subTest('O2'):
+            o2_ends = run_case('o2', 'OFF', 'A')
+            self.assertEqual(o2_ends, [])
+
     def test_seeded_fuzz_routing_invariants(self):
         # Deterministic, fast (<1s) seeded fuzz covering ordinary, cwd/binding changes,
         # late saves, interrupts, drops, duplicate prompts, image/skill/timestamped turns,
@@ -1810,6 +1858,7 @@ class CairnSDKProviderTests(unittest.TestCase):
             'late': ['late', 'cwd', 'resume'],
             'interrupt+late': ['int', 'drop', 'late', 'cwd'],
             'dup+rewritten': ['int', 'late', 'dup', 'image', 'skill', 'stamp', 'cwd'],
+            'skill+dup+off': ['late', 'dup', 'skill', 'off', 'cwd'],
             'compact+undo': ['int', 'late', 'compact', 'undo', 'cwd'],
             'optout': ['int', 'late', 'off', 'cwd'],
             'all': ['int', 'drop', 'late', 'dup', 'image', 'skill', 'stamp', 'steer', 'compact', 'undo', 'off', 'cwd', 'resume'],
@@ -1817,7 +1866,8 @@ class CairnSDKProviderTests(unittest.TestCase):
 
         with patch.object(PROVIDER_MOD, 'run_engine', side_effect=fake_engine):
             for set_idx, (name, feat) in enumerate(feature_sets.items()):
-                for run_idx in range(15):
+                n_runs = 60 if name == 'skill+dup+off' else 15
+                for run_idx in range(n_runs):
                     seed = 1000 * set_idx + run_idx + 1
                     rng = random.Random(seed)
                     home = self.root / f'fz-h-{seed}'
